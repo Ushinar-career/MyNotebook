@@ -1,0 +1,2 @@
+# MyNotebook
+VanillaJS, localStorage, pywebview
