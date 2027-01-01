@@ -19,7 +19,9 @@ Notebook data is stored only in the browser's IndexedDB. Browser storage can be 
 so export notebooks regularly for backup.
 
 The notebook menu opens on hover or click; clicking keeps it open until an action or an outside
-click. Use the **Editor** and **Preview** toolbar buttons to expand either view to the full workspace.
+click. In **Open Notebook**, the chooser reveals the current notebook list on hover or click; select
+one, then choose **Open**. Use the **Editor / Both / Preview** toolbar control to choose which panes
+are shown. Selecting a page focuses the editor and places the cursor at the end of its content.
 Creating a notebook confirms before discarding unsaved edits and opens the new blank notebook.
 
 ## GitHub Pages

@@ -16,8 +16,7 @@ const els = {
   editorWorkspace: document.querySelector("#editorWorkspace"),
   editor: document.querySelector("#editor"),
   preview: document.querySelector("#preview"),
-  editorViewButton: document.querySelector("#editorViewButton"),
-  previewViewButton: document.querySelector("#previewViewButton"),
+  viewModeButtons: document.querySelectorAll("[data-view-mode]"),
   saveButton: document.querySelector("#saveButton"),
   undoButton: document.querySelector("#undoButton"),
   redoButton: document.querySelector("#redoButton"),
@@ -221,6 +220,8 @@ function syncEditorToSelected() {
   renderPreview();
   updateHistoryButtons();
   els.saveButton.disabled = !dirty;
+  els.editor.setSelectionRange(els.editor.value.length, els.editor.value.length);
+  els.editor.focus();
 }
 
 function renderTree() {
@@ -317,8 +318,8 @@ function openContextMenu(x, y, node = null) {
       actions.push(["Open", () => openPage(node.id)]);
     }
     actions.push(
-      ["Create Page", () => createNode("page", node.type === "folder" ? node.id : null)],
-      ["Create Folder", () => createNode("folder", node.type === "folder" ? node.id : null)],
+      ["New Page", () => createNode("page", node.type === "folder" ? node.id : null)],
+      ["New Folder", () => createNode("folder", node.type === "folder" ? node.id : null)],
       ["Rename", () => renameNode(node.id)],
       ["Move...", () => showMoveModal(node.id)],
       ["Move Up", () => moveNodeByOffset(node.id, -1)],
@@ -327,15 +328,15 @@ function openContextMenu(x, y, node = null) {
     );
   } else {
     actions.push(
-      ["Create Page", () => createNode("page", null)],
-      ["Create Folder", () => createNode("folder", null)]
+      ["New Page", () => createNode("page", null)],
+      ["New Folder", () => createNode("folder", null)]
     );
   }
 
   for (const [label, handler, className] of actions) {
-    if (label === "Create Folder" && node?.type === "folder" && getNodeDepth(node.id) >= MAX_FOLDER_DEPTH) continue;
-    if (label === "Create Page" && node?.type === "folder" && getNodeDepth(node.id) > MAX_FOLDER_DEPTH) continue;
-    if ((label === "Create Page" || label === "Create Folder") && node?.type === "page") continue;
+    if (label === "New Folder" && node?.type === "folder" && getNodeDepth(node.id) >= MAX_FOLDER_DEPTH) continue;
+    if (label === "New Page" && node?.type === "folder" && getNodeDepth(node.id) > MAX_FOLDER_DEPTH) continue;
+    if ((label === "New Page" || label === "New Folder") && node?.type === "page") continue;
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = label;
@@ -714,11 +715,13 @@ function toggleTheme() {
   document.documentElement.dataset.theme = current === "dark" ? "light" : "dark";
 }
 
-function updateViewToggleButtons() {
-  const editorHidden = els.editorWorkspace.classList.contains("editor-hidden");
-  const previewHidden = els.editorWorkspace.classList.contains("preview-hidden");
-  els.editorViewButton.disabled = !editorHidden && previewHidden;
-  els.previewViewButton.disabled = !previewHidden && editorHidden;
+function setWorkspaceView(mode) {
+  if (!["editor", "both", "preview"].includes(mode)) return;
+  els.editorWorkspace.classList.toggle("editor-only", mode === "editor");
+  els.editorWorkspace.classList.toggle("preview-only", mode === "preview");
+  els.viewModeButtons.forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.viewMode === mode));
+  });
 }
 
 function openNotebookMenu(pinned = false) {
@@ -729,7 +732,7 @@ function openNotebookMenu(pinned = false) {
     return;
   }
   closeContextMenu();
-  const menuItems = [["New Notebook", () => createNotebookModal()],
+  const menuItems = [["Create Notebook", () => createNotebookModal()],
     ["Open Notebook", () => showNotebookPicker()],
     ["Import Notebook", () => importNotebook()],
     ["Export Notebook", () => exportNotebook()],
@@ -797,9 +800,141 @@ async function showNotebookPicker() {
     return;
   }
   const options = notebooks.map(item => ({ value: item.id, label: item.name }));
-  openModal("Open Notebook", [{ name: "notebook", label: "Notebook", tag: "select", value: notebook?.id || options[0].value, options }], "Open", async values => {
+  openModal("Open Notebook", [], "Open", async values => {
     await openNotebook(values.notebook);
   });
+  const label = document.createElement("label");
+  label.id = "notebookPickerLabel";
+  label.htmlFor = "notebookPickerButton";
+  label.textContent = "Notebook";
+  const picker = createNotebookPicker(options, notebook?.id || options[0].value);
+  els.modalFields.append(label, picker);
+  requestAnimationFrame(() => picker.querySelector("button")?.focus());
+}
+
+function createNotebookPicker(options, selectedId) {
+  const picker = document.createElement("div");
+  picker.className = "notebook-picker";
+
+  const value = document.createElement("input");
+  value.type = "hidden";
+  value.name = "notebook";
+  value.value = selectedId;
+
+  const trigger = document.createElement("button");
+  trigger.id = "notebookPickerButton";
+  trigger.type = "button";
+  trigger.className = "notebook-picker-trigger";
+  trigger.setAttribute("aria-haspopup", "listbox");
+
+  const list = document.createElement("div");
+  list.id = uid("notebook-options");
+  list.className = "notebook-picker-options";
+  list.hidden = true;
+  list.setAttribute("role", "listbox");
+  list.setAttribute("aria-labelledby", "notebookPickerLabel");
+  trigger.setAttribute("aria-controls", list.id);
+
+  const optionElements = options.map(option => {
+    const element = document.createElement("div");
+    element.className = "notebook-picker-option";
+    element.setAttribute("role", "option");
+    element.tabIndex = -1;
+    element.textContent = option.label;
+    element.dataset.value = option.value;
+    list.append(element);
+    return element;
+  });
+
+  let isOpen = false;
+  let isPinned = false;
+  let closeTimer = null;
+
+  function setOpen(open) {
+    isOpen = open;
+    list.hidden = !open;
+    trigger.setAttribute("aria-expanded", String(open));
+  }
+
+  function focusSelectedOption() {
+    (optionElements.find(option => option.dataset.value === value.value) || optionElements[0])?.focus();
+  }
+
+  function selectOption(option) {
+    value.value = option.dataset.value;
+    trigger.textContent = option.textContent;
+    for (const item of optionElements) {
+      item.setAttribute("aria-selected", String(item === option));
+    }
+    isPinned = false;
+    setOpen(false);
+    trigger.focus();
+  }
+
+  trigger.textContent = optionElements.find(option => option.dataset.value === selectedId)?.textContent || options[0].label;
+  trigger.setAttribute("aria-expanded", "false");
+  optionElements.forEach(option => {
+    option.setAttribute("aria-selected", String(option.dataset.value === selectedId));
+    option.addEventListener("click", () => selectOption(option));
+  });
+
+  picker.append(value, trigger, list);
+  picker.addEventListener("mouseenter", () => {
+    clearTimeout(closeTimer);
+    if (!isPinned) setOpen(true);
+  });
+  picker.addEventListener("mouseleave", () => {
+    if (isPinned) return;
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => setOpen(false), 120);
+  });
+  trigger.addEventListener("click", () => {
+    if (isOpen && isPinned) {
+      isPinned = false;
+      setOpen(false);
+      return;
+    }
+    isPinned = true;
+    setOpen(true);
+    requestAnimationFrame(focusSelectedOption);
+  });
+  trigger.addEventListener("keydown", event => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      isPinned = true;
+      setOpen(true);
+      focusSelectedOption();
+    } else if (event.key === "Escape" && isOpen) {
+      event.preventDefault();
+      isPinned = false;
+      setOpen(false);
+    }
+  });
+  list.addEventListener("keydown", event => {
+    const index = optionElements.indexOf(event.target);
+    let nextIndex = index;
+    if (event.key === "ArrowDown") nextIndex = (index + 1) % optionElements.length;
+    else if (event.key === "ArrowUp") nextIndex = (index - 1 + optionElements.length) % optionElements.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = optionElements.length - 1;
+    else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      selectOption(optionElements[index]);
+      return;
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      isPinned = false;
+      setOpen(false);
+      trigger.focus();
+      return;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    optionElements[nextIndex].focus();
+  });
+
+  return picker;
 }
 
 async function deleteNotebook() {
@@ -926,24 +1061,10 @@ els.redoButton.addEventListener("click", redo);
 els.zoomOutButton.addEventListener("click", () => setZoom(zoom - 10));
 els.zoomInButton.addEventListener("click", () => setZoom(zoom + 10));
 els.themeButton.addEventListener("click", toggleTheme);
-els.editorViewButton.addEventListener("click", () => {
-  const hideEditor = !els.editorWorkspace.classList.contains("editor-hidden");
-  els.editorWorkspace.classList.toggle("editor-hidden", hideEditor);
-  els.editorViewButton.setAttribute("aria-pressed", String(!hideEditor));
-  updateViewToggleButtons();
+els.viewModeButtons.forEach(button => {
+  button.addEventListener("click", () => setWorkspaceView(button.dataset.viewMode));
 });
-els.previewViewButton.addEventListener("click", () => {
-  const hidePreview = !els.editorWorkspace.classList.contains("preview-hidden");
-  els.editorWorkspace.classList.toggle("preview-hidden", hidePreview);
-  els.editorWorkspace.classList.toggle("preview-visible", !hidePreview);
-  els.previewViewButton.setAttribute("aria-pressed", String(!hidePreview));
-  updateViewToggleButtons();
-});
-if (window.matchMedia("(max-width: 760px)").matches) {
-  els.editorWorkspace.classList.add("preview-hidden");
-  els.previewViewButton.setAttribute("aria-pressed", "false");
-}
-updateViewToggleButtons();
+setWorkspaceView(window.matchMedia("(max-width: 760px)").matches ? "editor" : "both");
 
 let previousEditorValue = "";
 els.editor.addEventListener("input", () => {

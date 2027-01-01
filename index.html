@@ -28,8 +28,11 @@
         <header class="editor-toolbar">
           <div class="breadcrumb" id="breadcrumb">No page selected</div>
           <div class="toolbar-actions">
-            <button class="secondary-button view-toggle" id="editorViewButton" type="button" aria-pressed="true">Editor</button>
-            <button class="secondary-button view-toggle" id="previewViewButton" type="button" aria-pressed="true">Preview</button>
+            <div class="view-mode-control" role="group" aria-label="Workspace view">
+              <button class="view-mode-option" type="button" data-view-mode="editor" aria-pressed="false">Editor</button>
+              <button class="view-mode-option" type="button" data-view-mode="both" aria-pressed="true">Both</button>
+              <button class="view-mode-option" type="button" data-view-mode="preview" aria-pressed="false">Preview</button>
+            </div>
             <button class="icon-button" id="undoButton" type="button" title="Undo" aria-label="Undo" disabled>↶</button>
             <button class="icon-button" id="redoButton" type="button" title="Redo" aria-label="Redo" disabled>↷</button>
             <button class="icon-button" id="zoomOutButton" type="button" title="Zoom out" aria-label="Zoom out">−</button>
