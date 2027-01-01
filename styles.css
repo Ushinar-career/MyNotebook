@@ -250,6 +250,12 @@ button { color: inherit; }
   overflow-wrap: anywhere;
   cursor: text;
 }
+.text-block-content:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  font-style: italic;
+  pointer-events: none;
+}
 .text-block-content ul, .text-block-content ol { margin: 6px 0; padding-left: 24px; }
 .text-block-drag {
   position: absolute;

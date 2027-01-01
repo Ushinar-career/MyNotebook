@@ -214,6 +214,7 @@ function getPath(id) {
 }
 
 function createTextBlock(options = {}) {
+  const content = typeof options.content === "string" ? options.content : "";
   return {
     id: options.id || uid("block"),
     type: "text",
@@ -221,7 +222,7 @@ function createTextBlock(options = {}) {
     y: Number.isFinite(options.y) ? options.y : 120,
     width: Number.isFinite(options.width) ? options.width : 320,
     height: Number.isFinite(options.height) ? options.height : 120,
-    content: typeof options.content === "string" ? options.content : "<p>Untitled text</p>",
+    content: content === "<p>Untitled text</p>" ? "" : content,
     style: options.style && typeof options.style === "object" ? options.style : {}
   };
 }
@@ -241,7 +242,7 @@ function ensureCanvas(node) {
 
 function markdownToHtml(source) {
   const text = String(source || "").replace(/\r\n/g, "\n");
-  if (!text.trim()) return "<p>Untitled text</p>";
+  if (!text.trim()) return "";
   const lines = text.split("\n");
   const html = [];
   let list = null;
@@ -402,7 +403,8 @@ function renderCanvas() {
     content.spellcheck = false;
     content.setAttribute("role", "textbox");
     content.setAttribute("aria-label", "Text block");
-    content.innerHTML = block.content || "<p>Untitled text</p>";
+    content.dataset.placeholder = "Untitled text";
+    content.innerHTML = block.content;
 
     const resizeHandle = document.createElement("div");
     resizeHandle.className = "resize-handle";
@@ -436,7 +438,22 @@ function renderCanvas() {
     });
     content.addEventListener("blur", () => {
       clearTimeout(canvasChangeTimer);
-      if (canvasEditSnapshot && canvasEditSnapshot !== snapshotCanvas()) {
+      const currentSnapshot = selectedId === node.id ? snapshotCanvas() : null;
+      const wasEdited = currentSnapshot && canvasEditSnapshot && canvasEditSnapshot !== currentSnapshot;
+      if (!content.textContent.trim()) {
+        if (wasEdited) {
+          pushUndo(canvasEditSnapshot);
+        } else if (currentSnapshot && canvasEditSnapshot) {
+          pushUndo(currentSnapshot);
+        }
+        const blockIndex = canvas.blocks.findIndex(item => item.id === block.id);
+        if (blockIndex !== -1) {
+          canvas.blocks.splice(blockIndex, 1);
+          element.remove();
+          if (selectedBlockId === block.id) selectedBlockId = null;
+          markCanvasDirty();
+        }
+      } else if (wasEdited) {
         pushUndo(canvasEditSnapshot);
       }
       canvasEditSnapshot = null;
@@ -513,10 +530,12 @@ function startBlockInteraction(event, block, mode) {
   const originalHeight = block.height;
   const startSnapshot = snapshotCanvas();
   const zoomScale = ensureCanvas(findNode(selectedId)).zoom || 1;
+  const pointerId = event.pointerId;
   canvasInteraction = { block, mode, startSnapshot };
   event.currentTarget.setPointerCapture?.(event.pointerId);
 
   function move(pointerEvent) {
+    if (pointerEvent.pointerId !== pointerId) return;
     const dx = (pointerEvent.clientX - startX) / zoomScale;
     const dy = (pointerEvent.clientY - startY) / zoomScale;
     if (mode === "move") {
@@ -535,10 +554,12 @@ function startBlockInteraction(event, block, mode) {
     }
   }
 
-  function end() {
+  function end(pointerEvent) {
     if (!canvasInteraction) return;
+    if (pointerEvent.pointerId !== pointerId) return;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
     if (startSnapshot !== snapshotCanvas()) {
       pushUndo(startSnapshot);
       markCanvasDirty();
@@ -547,7 +568,8 @@ function startBlockInteraction(event, block, mode) {
   }
 
   window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", end, { once: true });
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
 }
 
 function deleteSelectedBlock() {
