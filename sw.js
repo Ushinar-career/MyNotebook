@@ -1,4 +1,4 @@
-const CACHE_NAME = "mynotebook-v3";
+const CACHE_NAME = "mynotebook-v4";
 const APP_FILES = [
   "./",
   "./index.html",

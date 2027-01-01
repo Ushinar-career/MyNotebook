@@ -1,11 +1,12 @@
 "use strict";
 
 const DB_NAME = "mynotebook-db";
-const DB_VERSION = 2;
+const DB_VERSION = 1;
 const LAST_NOTEBOOK_KEY = "lastNotebookId";
 const AUTOSAVE_KEY = "autosaveEnabled";
 const MAX_FOLDER_DEPTH = 3;
 const CANVAS_GRID_SIZE = 20;
+const MIN_BLOCK_POSITION = CANVAS_GRID_SIZE;
 
 const els = {
   sidebar: document.querySelector("#sidebar"),
@@ -120,7 +121,7 @@ function createNotebook(name) {
   return {
     id: uid("notebook"),
     name,
-    version: 2,
+    version: 1,
     root: [],
     updatedAt: new Date().toISOString()
   };
@@ -219,8 +220,8 @@ function createTextBlock(options = {}) {
   return {
     id: options.id || uid("block"),
     type: "text",
-    x: Number.isFinite(options.x) ? options.x : 160,
-    y: Number.isFinite(options.y) ? options.y : 120,
+    x: Math.max(MIN_BLOCK_POSITION, Number.isFinite(options.x) ? options.x : 160),
+    y: Math.max(MIN_BLOCK_POSITION, Number.isFinite(options.y) ? options.y : 120),
     width: Number.isFinite(options.width) ? options.width : 320,
     height: Number.isFinite(options.height) ? options.height : 120,
     content: content === "<p>Untitled text</p>" ? "" : content,
@@ -318,14 +319,23 @@ function migrateLegacyPage(node) {
 
 function migrateNotebookData() {
   if (!notebook) return;
-  notebook.version = 2;
+  notebook.version = 1;
+  let adjustedBlockPositions = false;
   function visit(nodes) {
     for (const node of nodes) {
+      if (node.type === "page" && Array.isArray(node.canvas?.blocks)) {
+        adjustedBlockPositions ||= node.canvas.blocks.some(block =>
+          block?.type === "text" &&
+          (!Number.isFinite(block.x) || !Number.isFinite(block.y) ||
+            block.x < MIN_BLOCK_POSITION || block.y < MIN_BLOCK_POSITION)
+        );
+      }
       migrateLegacyPage(node);
       if (node.children) visit(node.children);
     }
   }
   visit(notebook.root);
+  if (adjustedBlockPositions) markCanvasDirty();
 }
 
 function cloneCanvasState(node) {
@@ -595,8 +605,8 @@ function startBlockInteraction(event, block, mode) {
     const canvasX = (clientX - currentCanvasRect.left) / canvas.zoom;
     const canvasY = (clientY - currentCanvasRect.top) / canvas.zoom;
     if (mode === "move") {
-      block.x = snapCanvasValue(canvasX - pointerOffsetX);
-      block.y = snapCanvasValue(canvasY - pointerOffsetY);
+      block.x = snapCanvasValue(canvasX - pointerOffsetX, MIN_BLOCK_POSITION);
+      block.y = snapCanvasValue(canvasY - pointerOffsetY, MIN_BLOCK_POSITION);
     } else {
       block.width = snapCanvasValue(canvasX - block.x - pointerOffsetX, 80);
       block.height = snapCanvasValue(canvasY - block.y - pointerOffsetY, 60);
@@ -618,22 +628,48 @@ function startBlockInteraction(event, block, mode) {
     pointerX = pointerEvent.clientX;
     pointerY = pointerEvent.clientY;
     moveAt(pointerX, pointerY);
+    scheduleAutoScroll();
+  }
+
+  function scheduleAutoScroll() {
+    if (canvasInteraction && autoScrollFrame === null) {
+      autoScrollFrame = requestAnimationFrame(autoScroll);
+    }
   }
 
   function autoScroll() {
     if (!canvasInteraction) return;
     const edgeSize = 48;
     const maxSpeed = 18;
+    const distanceToLeft = pointerX - viewportRect.left;
     const distanceToRight = viewportRect.right - pointerX;
+    const distanceToTop = pointerY - viewportRect.top;
     const distanceToBottom = viewportRect.bottom - pointerY;
-    if (distanceToRight < edgeSize && distanceToRight >= 0) {
+    const inHorizontalEdge = distanceToLeft >= 0 && distanceToLeft < edgeSize ||
+      distanceToRight >= 0 && distanceToRight < edgeSize;
+    const inVerticalEdge = distanceToTop >= 0 && distanceToTop < edgeSize ||
+      distanceToBottom >= 0 && distanceToBottom < edgeSize;
+    const previousScrollLeft = els.canvasViewport.scrollLeft;
+    const previousScrollTop = els.canvasViewport.scrollTop;
+
+    if (distanceToLeft >= 0 && distanceToLeft < edgeSize) {
+      els.canvasViewport.scrollLeft -= maxSpeed * (1 - distanceToLeft / edgeSize);
+    } else if (distanceToRight >= 0 && distanceToRight < edgeSize) {
       els.canvasViewport.scrollLeft += maxSpeed * (1 - distanceToRight / edgeSize);
     }
-    if (distanceToBottom < edgeSize && distanceToBottom >= 0) {
+    if (distanceToTop >= 0 && distanceToTop < edgeSize) {
+      els.canvasViewport.scrollTop -= maxSpeed * (1 - distanceToTop / edgeSize);
+    } else if (distanceToBottom >= 0 && distanceToBottom < edgeSize) {
       els.canvasViewport.scrollTop += maxSpeed * (1 - distanceToBottom / edgeSize);
     }
-    if ((distanceToRight < edgeSize && distanceToRight >= 0) ||
-        (distanceToBottom < edgeSize && distanceToBottom >= 0)) {
+
+    if (inHorizontalEdge || inVerticalEdge) {
+      const scrolled = els.canvasViewport.scrollLeft !== previousScrollLeft ||
+        els.canvasViewport.scrollTop !== previousScrollTop;
+      if (!scrolled) {
+        autoScrollFrame = null;
+        return;
+      }
       moveAt(pointerX, pointerY);
       autoScrollFrame = requestAnimationFrame(autoScroll);
     } else {
@@ -659,7 +695,7 @@ function startBlockInteraction(event, block, mode) {
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", end);
   window.addEventListener("pointercancel", end);
-  autoScrollFrame = requestAnimationFrame(autoScroll);
+  scheduleAutoScroll();
 }
 
 function deleteSelectedBlock() {
@@ -1184,28 +1220,59 @@ function openNotebookMenu(pinned = false) {
     return;
   }
   closeContextMenu();
-  const menuItems = [["Create Notebook", () => createNotebookModal()],
-    ["Open Notebook", () => showNotebookPicker()],
-    ["Import Notebook", () => importNotebook()],
-    ["Export Notebook", () => exportNotebook()],
-    ["Storage & Backup", () => toast("Notebook data stays in this browser. Export notebooks regularly because browser storage may be cleared or lost.")],
-    ["Delete Notebook", () => deleteNotebook(), "danger"]];
+  const notebookItems = notebooks.map(item => ({
+    label: item.name,
+    className: "notebook-menu-item",
+    handler: async () => {
+      try {
+        await openNotebook(item.id);
+      } catch (error) {
+        toast(error.message || "Could not open notebook.");
+      }
+    },
+    current: item.id === notebook?.id
+  }));
+  const menuItems = [
+    { label: "Create Notebook", handler: () => createNotebookModal() },
+    { label: "Import Notebook", handler: () => importNotebook() },
+    { label: "Export Notebook", handler: () => exportNotebook() },
+    { label: "Storage & Backup", handler: () => toast("Notebook data stays in this browser. Export notebooks regularly because browser storage may be cleared or lost.") },
+    { label: "Delete Notebook", handler: () => deleteNotebook(), className: "danger" }
+  ];
   els.contextMenu.replaceChildren();
-  for (const [label, handler, className] of menuItems) {
+  const heading = document.createElement("div");
+  heading.className = "context-menu-heading";
+  heading.setAttribute("role", "presentation");
+  heading.textContent = "Current Notebooks";
+  els.contextMenu.append(heading);
+
+  function appendMenuItem(item) {
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = label;
-    if (className) button.className = className;
+    button.textContent = item.label;
+    if (item.className) button.className = item.className;
+    if (item.current) {
+      button.setAttribute("aria-current", "page");
+      button.disabled = true;
+    }
     button.addEventListener("click", () => {
       closeContextMenu();
-      handler();
+      item.handler();
     });
     els.contextMenu.append(button);
   }
+
+  notebookItems.forEach(appendMenuItem);
+  const divider = document.createElement("div");
+  divider.className = "context-menu-divider";
+  divider.setAttribute("role", "separator");
+  els.contextMenu.append(divider);
+  menuItems.forEach(appendMenuItem);
+
   const rect = els.notebookMenuButton.getBoundingClientRect();
-  els.contextMenu.style.left = `${Math.min(rect.left, window.innerWidth - 210)}px`;
-  els.contextMenu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 300)}px`;
   els.contextMenu.hidden = false;
+  els.contextMenu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - els.contextMenu.offsetWidth - 8))}px`;
+  els.contextMenu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - els.contextMenu.offsetHeight - 8))}px`;
   notebookMenuActive = true;
   notebookMenuPinned = pinned;
 }
@@ -1251,149 +1318,6 @@ async function openNotebook(id, discardConfirmed = false) {
   renderTree();
   syncEditorToSelected();
   return true;
-}
-
-async function showNotebookPicker() {
-  if (!notebooks.length) {
-    toast("No notebooks are available.");
-    return;
-  }
-  const options = notebooks.map(item => ({ value: item.id, label: item.name }));
-  openModal("Open Notebook", [], "Open", async values => {
-    await openNotebook(values.notebook);
-  });
-  const label = document.createElement("label");
-  label.id = "notebookPickerLabel";
-  label.htmlFor = "notebookPickerButton";
-  label.textContent = "Notebook";
-  const picker = createNotebookPicker(options, notebook?.id || options[0].value);
-  els.modalFields.append(label, picker);
-  requestAnimationFrame(() => picker.querySelector("button")?.focus());
-}
-
-function createNotebookPicker(options, selectedId) {
-  const picker = document.createElement("div");
-  picker.className = "notebook-picker";
-
-  const value = document.createElement("input");
-  value.type = "hidden";
-  value.name = "notebook";
-  value.value = selectedId;
-
-  const trigger = document.createElement("button");
-  trigger.id = "notebookPickerButton";
-  trigger.type = "button";
-  trigger.className = "notebook-picker-trigger";
-  trigger.setAttribute("aria-haspopup", "listbox");
-
-  const list = document.createElement("div");
-  list.id = uid("notebook-options");
-  list.className = "notebook-picker-options";
-  list.hidden = true;
-  list.setAttribute("role", "listbox");
-  list.setAttribute("aria-labelledby", "notebookPickerLabel");
-  trigger.setAttribute("aria-controls", list.id);
-
-  const optionElements = options.map(option => {
-    const element = document.createElement("div");
-    element.className = "notebook-picker-option";
-    element.setAttribute("role", "option");
-    element.tabIndex = -1;
-    element.textContent = option.label;
-    element.dataset.value = option.value;
-    list.append(element);
-    return element;
-  });
-
-  let isOpen = false;
-  let isPinned = false;
-  let closeTimer = null;
-
-  function setOpen(open) {
-    isOpen = open;
-    list.hidden = !open;
-    trigger.setAttribute("aria-expanded", String(open));
-  }
-
-  function focusSelectedOption() {
-    (optionElements.find(option => option.dataset.value === value.value) || optionElements[0])?.focus();
-  }
-
-  function selectOption(option) {
-    value.value = option.dataset.value;
-    trigger.textContent = option.textContent;
-    for (const item of optionElements) {
-      item.setAttribute("aria-selected", String(item === option));
-    }
-    isPinned = false;
-    setOpen(false);
-    trigger.focus();
-  }
-
-  trigger.textContent = optionElements.find(option => option.dataset.value === selectedId)?.textContent || options[0].label;
-  trigger.setAttribute("aria-expanded", "false");
-  optionElements.forEach(option => {
-    option.setAttribute("aria-selected", String(option.dataset.value === selectedId));
-    option.addEventListener("click", () => selectOption(option));
-  });
-
-  picker.append(value, trigger, list);
-  picker.addEventListener("mouseenter", () => {
-    clearTimeout(closeTimer);
-    if (!isPinned) setOpen(true);
-  });
-  picker.addEventListener("mouseleave", () => {
-    if (isPinned) return;
-    clearTimeout(closeTimer);
-    closeTimer = setTimeout(() => setOpen(false), 120);
-  });
-  trigger.addEventListener("click", () => {
-    if (isOpen && isPinned) {
-      isPinned = false;
-      setOpen(false);
-      return;
-    }
-    isPinned = true;
-    setOpen(true);
-    requestAnimationFrame(focusSelectedOption);
-  });
-  trigger.addEventListener("keydown", event => {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      isPinned = true;
-      setOpen(true);
-      focusSelectedOption();
-    } else if (event.key === "Escape" && isOpen) {
-      event.preventDefault();
-      isPinned = false;
-      setOpen(false);
-    }
-  });
-  list.addEventListener("keydown", event => {
-    const index = optionElements.indexOf(event.target);
-    let nextIndex = index;
-    if (event.key === "ArrowDown") nextIndex = (index + 1) % optionElements.length;
-    else if (event.key === "ArrowUp") nextIndex = (index - 1 + optionElements.length) % optionElements.length;
-    else if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = optionElements.length - 1;
-    else if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      selectOption(optionElements[index]);
-      return;
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      isPinned = false;
-      setOpen(false);
-      trigger.focus();
-      return;
-    } else {
-      return;
-    }
-    event.preventDefault();
-    optionElements[nextIndex].focus();
-  });
-
-  return picker;
 }
 
 async function deleteNotebook() {
