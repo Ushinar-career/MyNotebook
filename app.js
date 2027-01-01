@@ -13,8 +13,11 @@ const els = {
   sidebarMenuButton: document.querySelector("#sidebarMenuButton"),
   tree: document.querySelector("#tree"),
   breadcrumb: document.querySelector("#breadcrumb"),
+  editorWorkspace: document.querySelector("#editorWorkspace"),
   editor: document.querySelector("#editor"),
   preview: document.querySelector("#preview"),
+  editorViewButton: document.querySelector("#editorViewButton"),
+  previewViewButton: document.querySelector("#previewViewButton"),
   saveButton: document.querySelector("#saveButton"),
   undoButton: document.querySelector("#undoButton"),
   redoButton: document.querySelector("#redoButton"),
@@ -41,6 +44,9 @@ let undoStack = [];
 let redoStack = [];
 let zoom = 100;
 let modalSubmitHandler = null;
+let notebookMenuPinned = false;
+let notebookMenuActive = false;
+let notebookMenuCloseTimer = null;
 
 function uid(prefix = "node") {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -220,6 +226,13 @@ function syncEditorToSelected() {
 function renderTree() {
   els.tree.replaceChildren();
   if (!notebook) return;
+  if (!notebook.root.length) {
+    const emptyState = document.createElement("p");
+    emptyState.className = "tree-empty-state";
+    emptyState.textContent = "Add a folder or page to get started.";
+    els.tree.append(emptyState);
+    return;
+  }
 
   function appendNodes(nodes, depth) {
     for (const node of nodes) {
@@ -295,6 +308,7 @@ function renderTree() {
 }
 
 function openContextMenu(x, y, node = null) {
+  closeContextMenu();
   els.contextMenu.replaceChildren();
   const actions = [];
 
@@ -340,6 +354,10 @@ function openContextMenu(x, y, node = null) {
 }
 
 function closeContextMenu() {
+  clearTimeout(notebookMenuCloseTimer);
+  notebookMenuCloseTimer = null;
+  notebookMenuPinned = false;
+  notebookMenuActive = false;
   els.contextMenu.hidden = true;
 }
 
@@ -696,14 +714,27 @@ function toggleTheme() {
   document.documentElement.dataset.theme = current === "dark" ? "light" : "dark";
 }
 
-function openNotebookMenu(event) {
+function updateViewToggleButtons() {
+  const editorHidden = els.editorWorkspace.classList.contains("editor-hidden");
+  const previewHidden = els.editorWorkspace.classList.contains("preview-hidden");
+  els.editorViewButton.disabled = !editorHidden && previewHidden;
+  els.previewViewButton.disabled = !previewHidden && editorHidden;
+}
+
+function openNotebookMenu(pinned = false) {
+  if (!pinned && notebookMenuPinned) return;
+  if (notebookMenuActive && !els.contextMenu.hidden) {
+    if (pinned) notebookMenuPinned = true;
+    clearTimeout(notebookMenuCloseTimer);
+    return;
+  }
+  closeContextMenu();
   const menuItems = [["New Notebook", () => createNotebookModal()],
     ["Open Notebook", () => showNotebookPicker()],
     ["Import Notebook", () => importNotebook()],
     ["Export Notebook", () => exportNotebook()],
     ["Storage & Backup", () => toast("Notebook data stays in this browser. Export notebooks regularly because browser storage may be cleared or lost.")],
     ["Delete Notebook", () => deleteNotebook(), "danger"]];
-  openContextMenu(event.currentTarget.getBoundingClientRect().left, event.currentTarget.getBoundingClientRect().bottom + 4, null);
   els.contextMenu.replaceChildren();
   for (const [label, handler, className] of menuItems) {
     const button = document.createElement("button");
@@ -716,21 +747,34 @@ function openNotebookMenu(event) {
     });
     els.contextMenu.append(button);
   }
+  const rect = els.notebookMenuButton.getBoundingClientRect();
+  els.contextMenu.style.left = `${Math.min(rect.left, window.innerWidth - 210)}px`;
+  els.contextMenu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 300)}px`;
   els.contextMenu.hidden = false;
+  notebookMenuActive = true;
+  notebookMenuPinned = pinned;
+}
+
+function scheduleNotebookMenuClose() {
+  if (notebookMenuPinned || !notebookMenuActive) return;
+  clearTimeout(notebookMenuCloseTimer);
+  notebookMenuCloseTimer = setTimeout(closeContextMenu, 120);
 }
 
 function createNotebookModal() {
   openModal("New Notebook", [{ name: "name", label: "Name", placeholder: "Notebook name" }], "Create", async values => {
     const name = values.name.trim();
     if (!name) return;
+    if (dirty && !window.confirm("Discard unsaved changes and create a new notebook?")) return;
     const next = createNotebook(name);
     await dbPut("notebooks", next);
-    await openNotebook(next.id);
+    notebooks = await dbGetAll("notebooks");
+    await openNotebook(next.id, true);
   });
 }
 
-async function openNotebook(id) {
-  if (dirty && !window.confirm("Discard unsaved changes and switch notebooks?")) return false;
+async function openNotebook(id, discardConfirmed = false) {
+  if (dirty && !discardConfirmed && !window.confirm("Discard unsaved changes and switch notebooks?")) return false;
   const next = notebooks.find(item => item.id === id);
   if (!next) return false;
   notebook = clone(next);
@@ -841,7 +885,7 @@ els.modalBackdrop.addEventListener("click", event => {
 });
 
 document.addEventListener("click", event => {
-  if (!els.contextMenu.contains(event.target) && event.target !== els.notebookMenuButton && event.target !== els.sidebarMenuButton) closeContextMenu();
+  if (!els.contextMenu.contains(event.target) && !els.notebookMenuButton.contains(event.target) && !els.sidebarMenuButton.contains(event.target)) closeContextMenu();
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
@@ -869,13 +913,37 @@ els.tree.addEventListener("contextmenu", event => {
   }
 });
 els.sidebarMenuButton.addEventListener("click", event => openContextMenu(event.currentTarget.getBoundingClientRect().right - 190, event.currentTarget.getBoundingClientRect().bottom + 4, null));
-els.notebookMenuButton.addEventListener("click", openNotebookMenu);
+els.notebookMenuButton.addEventListener("mouseenter", () => openNotebookMenu());
+els.notebookMenuButton.addEventListener("mouseleave", scheduleNotebookMenuClose);
+els.notebookMenuButton.addEventListener("click", () => openNotebookMenu(true));
+els.contextMenu.addEventListener("mouseenter", () => {
+  if (notebookMenuActive) clearTimeout(notebookMenuCloseTimer);
+});
+els.contextMenu.addEventListener("mouseleave", scheduleNotebookMenuClose);
 els.saveButton.addEventListener("click", saveCurrent);
 els.undoButton.addEventListener("click", undo);
 els.redoButton.addEventListener("click", redo);
 els.zoomOutButton.addEventListener("click", () => setZoom(zoom - 10));
 els.zoomInButton.addEventListener("click", () => setZoom(zoom + 10));
 els.themeButton.addEventListener("click", toggleTheme);
+els.editorViewButton.addEventListener("click", () => {
+  const hideEditor = !els.editorWorkspace.classList.contains("editor-hidden");
+  els.editorWorkspace.classList.toggle("editor-hidden", hideEditor);
+  els.editorViewButton.setAttribute("aria-pressed", String(!hideEditor));
+  updateViewToggleButtons();
+});
+els.previewViewButton.addEventListener("click", () => {
+  const hidePreview = !els.editorWorkspace.classList.contains("preview-hidden");
+  els.editorWorkspace.classList.toggle("preview-hidden", hidePreview);
+  els.editorWorkspace.classList.toggle("preview-visible", !hidePreview);
+  els.previewViewButton.setAttribute("aria-pressed", String(!hidePreview));
+  updateViewToggleButtons();
+});
+if (window.matchMedia("(max-width: 760px)").matches) {
+  els.editorWorkspace.classList.add("preview-hidden");
+  els.previewViewButton.setAttribute("aria-pressed", "false");
+}
+updateViewToggleButtons();
 
 let previousEditorValue = "";
 els.editor.addEventListener("input", () => {

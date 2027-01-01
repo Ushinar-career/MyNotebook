@@ -18,6 +18,10 @@ This app is dependency-free and runs as a static site.
 Notebook data is stored only in the browser's IndexedDB. Browser storage can be cleared or lost,
 so export notebooks regularly for backup.
 
+The notebook menu opens on hover or click; clicking keeps it open until an action or an outside
+click. Use the **Editor** and **Preview** toolbar buttons to expand either view to the full workspace.
+Creating a notebook confirms before discarding unsaved edits and opens the new blank notebook.
+
 ## GitHub Pages
 
 Publish the repository with GitHub Pages by selecting **Deploy from a branch** and choosing the

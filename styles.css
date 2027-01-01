@@ -102,7 +102,7 @@ button { color: inherit; }
 }
 
 .icon-button { min-width: 34px; padding: 0 8px; }
-.icon-button:disabled, .primary-button:disabled { opacity: 0.42; cursor: default; }
+.icon-button:disabled, .primary-button:disabled, .secondary-button:disabled { opacity: 0.42; cursor: default; }
 
 .primary-button { border-color: var(--accent); background: var(--accent); color: white; padding: 0 14px; }
 :root[data-theme="light"] .primary-button { color: white; }
@@ -113,6 +113,13 @@ button { color: inherit; }
   overflow: auto;
   padding: 8px 6px 20px;
   user-select: none;
+}
+
+.tree-empty-state {
+  margin: 12px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .tree-row {
@@ -155,6 +162,8 @@ button { color: inherit; }
 
 .breadcrumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .toolbar-actions { display: flex; align-items: center; gap: 6px; }
+.view-toggle { min-height: 34px; padding: 0 10px; white-space: nowrap; }
+.view-toggle[aria-pressed="false"] { color: var(--muted); }
 .zoom-label { min-width: 48px; text-align: center; color: var(--muted); font-size: 12px; }
 
 .editor-workspace {
@@ -164,6 +173,11 @@ button { color: inherit; }
   grid-template-columns: 1fr 1fr;
   background: var(--bg);
 }
+
+.editor-workspace.preview-hidden { grid-template-columns: 1fr; }
+.editor-workspace.preview-hidden .preview { display: none; }
+.editor-workspace.editor-hidden { grid-template-columns: 1fr; }
+.editor-workspace.editor-hidden .editor { display: none; }
 
 .editor, .preview { min-width: 0; min-height: 0; overflow: auto; }
 
@@ -276,6 +290,8 @@ button { color: inherit; }
   .sidebar { position: absolute; height: 100%; z-index: 10; box-shadow: 10px 0 30px rgba(0, 0, 0, 0.25); }
   .editor-workspace { grid-template-columns: 1fr; }
   .preview { display: none; }
+  .editor-workspace.preview-visible .preview { display: block; }
+  .editor-workspace.editor-hidden .preview { display: block; }
   .sidebar-resizer { display: none; }
   .zoom-label { display: none; }
 }
