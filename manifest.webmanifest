@@ -1,7 +1,7 @@
 {
   "name": "MyNotebook",
   "short_name": "MyNotebook",
-  "description": "A private, offline Markdown notebook.",
+  "description": "A private, offline freeform text canvas notebook.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

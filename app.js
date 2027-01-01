@@ -1,7 +1,7 @@
 "use strict";
 
 const DB_NAME = "mynotebook-db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const LAST_NOTEBOOK_KEY = "lastNotebookId";
 const AUTOSAVE_KEY = "autosaveEnabled";
 const MAX_FOLDER_DEPTH = 3;
@@ -14,10 +14,10 @@ const els = {
   sidebarMenuButton: document.querySelector("#sidebarMenuButton"),
   tree: document.querySelector("#tree"),
   breadcrumb: document.querySelector("#breadcrumb"),
-  editorWorkspace: document.querySelector("#editorWorkspace"),
-  editor: document.querySelector("#editor"),
-  preview: document.querySelector("#preview"),
-  viewModeButtons: document.querySelectorAll("[data-view-mode]"),
+  canvasViewport: document.querySelector("#canvasViewport"),
+  canvas: document.querySelector("#canvas"),
+  addTextButton: document.querySelector("#addTextButton"),
+  formatButtons: document.querySelectorAll("[data-format]"),
   saveButton: document.querySelector("#saveButton"),
   saveControl: document.querySelector("#saveControl"),
   saveMenuButton: document.querySelector("#saveMenuButton"),
@@ -53,6 +53,10 @@ let modalSubmitHandler = null;
 let notebookMenuPinned = false;
 let notebookMenuActive = false;
 let notebookMenuCloseTimer = null;
+let selectedBlockId = null;
+let canvasInteraction = null;
+let canvasChangeTimer = null;
+let canvasEditSnapshot = null;
 
 function uid(prefix = "node") {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -115,7 +119,7 @@ function createNotebook(name) {
   return {
     id: uid("notebook"),
     name,
-    version: 1,
+    version: 2,
     root: [],
     updatedAt: new Date().toISOString()
   };
@@ -209,26 +213,355 @@ function getPath(id) {
   return parts;
 }
 
+function createTextBlock(options = {}) {
+  return {
+    id: options.id || uid("block"),
+    type: "text",
+    x: Number.isFinite(options.x) ? options.x : 160,
+    y: Number.isFinite(options.y) ? options.y : 120,
+    width: Number.isFinite(options.width) ? options.width : 320,
+    height: Number.isFinite(options.height) ? options.height : 120,
+    content: typeof options.content === "string" ? options.content : "<p>Untitled text</p>",
+    style: options.style && typeof options.style === "object" ? options.style : {}
+  };
+}
+
+function ensureCanvas(node) {
+  if (!node.canvas || typeof node.canvas !== "object") {
+    node.canvas = { width: 1600, height: 1000, zoom: 1, blocks: [] };
+  }
+  node.canvas.width ||= 1600;
+  node.canvas.height ||= 1000;
+  node.canvas.zoom ||= 1;
+  node.canvas.blocks = Array.isArray(node.canvas.blocks)
+    ? node.canvas.blocks.filter(block => block && block.type === "text").map(block => createTextBlock(block))
+    : [];
+  return node.canvas;
+}
+
+function markdownToHtml(source) {
+  const text = String(source || "").replace(/\r\n/g, "\n");
+  if (!text.trim()) return "<p>Untitled text</p>";
+  const lines = text.split("\n");
+  const html = [];
+  let list = null;
+  const closeList = () => {
+    if (list) {
+      html.push(`</${list}>`);
+      list = null;
+    }
+  };
+  for (const line of lines) {
+    if (!line.trim()) {
+      closeList();
+      continue;
+    }
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      closeList();
+      const level = heading[1].length;
+      html.push(`<h${level}>${escapeHtml(heading[2])}</h${level}>`);
+      continue;
+    }
+    const unordered = line.match(/^[-*]\s+(.+)$/);
+    if (unordered) {
+      if (list !== "ul") {
+        closeList();
+        html.push("<ul>");
+        list = "ul";
+      }
+      html.push(`<li>${escapeHtml(unordered[1])}</li>`);
+      continue;
+    }
+    const ordered = line.match(/^(\d+)\.\s+(.+)$/);
+    if (ordered) {
+      if (list !== "ol") {
+        closeList();
+        html.push("<ol>");
+        list = "ol";
+      }
+      html.push(`<li>${escapeHtml(ordered[2])}</li>`);
+      continue;
+    }
+    closeList();
+    html.push(`<p>${escapeHtml(line)}</p>`);
+  }
+  closeList();
+  return html.join("");
+}
+
+function migrateLegacyPage(node) {
+  if (node.type !== "page") return;
+  if (!node.canvas) {
+    node.canvas = { width: 1600, height: 1000, zoom: 1, blocks: [] };
+    if (typeof node.content === "string" && node.content.trim()) {
+      node.canvas.blocks.push(createTextBlock({
+        x: 120,
+        y: 120,
+        width: 420,
+        height: 260,
+        content: markdownToHtml(node.content)
+      }));
+    }
+  }
+  ensureCanvas(node);
+}
+
+function migrateNotebookData() {
+  if (!notebook) return;
+  notebook.version = 2;
+  function visit(nodes) {
+    for (const node of nodes) {
+      migrateLegacyPage(node);
+      if (node.children) visit(node.children);
+    }
+  }
+  visit(notebook.root);
+}
+
+function cloneCanvasState(node) {
+  return JSON.stringify(ensureCanvas(node).blocks.map(block => clone(block)));
+}
+
+function snapshotCanvas() {
+  const node = findNode(selectedId);
+  if (!node || node.type !== "page") return null;
+  return JSON.stringify({
+    blocks: ensureCanvas(node).blocks.map(block => clone(block)),
+    width: node.canvas.width,
+    height: node.canvas.height,
+    zoom: node.canvas.zoom
+  });
+}
+
+function restoreCanvasSnapshot(snapshot) {
+  const node = findNode(selectedId);
+  if (!node || !snapshot) return;
+  const state = JSON.parse(snapshot);
+  node.canvas = {
+    width: state.width || 1600,
+    height: state.height || 1000,
+    zoom: state.zoom || 1,
+    blocks: state.blocks.map(block => createTextBlock(block))
+  };
+  selectedBlockId = null;
+  renderCanvas();
+  dirty = true;
+  els.saveButton.disabled = false;
+  scheduleAutosave();
+}
+
 function syncEditorToSelected() {
   const node = findNode(selectedId);
   if (!node || node.type !== "page") {
-    els.editor.value = "";
-    previousEditorValue = "";
-    els.editor.disabled = true;
-    els.preview.innerHTML = "";
+    els.canvas.replaceChildren();
+    els.canvasViewport.scrollTo(0, 0);
+    selectedBlockId = null;
     els.breadcrumb.textContent = "No page selected";
     els.saveButton.disabled = true;
     return;
   }
-  els.editor.disabled = false;
-  els.editor.value = node.content || "";
-  previousEditorValue = els.editor.value;
+  migrateLegacyPage(node);
+  selectedBlockId = null;
+  renderCanvas();
   els.breadcrumb.textContent = getPath(node.id).join(" / ");
-  renderPreview();
   updateHistoryButtons();
   els.saveButton.disabled = !dirty;
-  els.editor.setSelectionRange(els.editor.value.length, els.editor.value.length);
-  els.editor.focus();
+}
+
+function renderCanvas() {
+  const node = findNode(selectedId);
+  if (!node || node.type !== "page") {
+    els.canvas.replaceChildren();
+    return;
+  }
+  const canvas = ensureCanvas(node);
+  els.canvas.replaceChildren();
+  els.canvas.style.width = `${canvas.width}px`;
+  els.canvas.style.height = `${canvas.height}px`;
+  setCanvasZoom(canvas.zoom || 1);
+
+  for (const block of canvas.blocks) {
+    const element = document.createElement("section");
+    element.className = "text-block";
+    element.dataset.blockId = block.id;
+    element.style.left = `${block.x}px`;
+    element.style.top = `${block.y}px`;
+    element.style.width = `${block.width}px`;
+    element.style.height = `${block.height}px`;
+    if (block.id === selectedBlockId) element.classList.add("selected");
+
+    const dragHandle = document.createElement("div");
+    dragHandle.className = "text-block-drag";
+    dragHandle.textContent = "••";
+    dragHandle.title = "Drag text block";
+
+    const content = document.createElement("div");
+    content.className = "text-block-content";
+    content.contentEditable = "true";
+    content.spellcheck = false;
+    content.setAttribute("role", "textbox");
+    content.setAttribute("aria-label", "Text block");
+    content.innerHTML = block.content || "<p>Untitled text</p>";
+
+    const resizeHandle = document.createElement("div");
+    resizeHandle.className = "resize-handle";
+    resizeHandle.title = "Resize text block";
+
+    element.append(dragHandle, content, resizeHandle);
+    els.canvas.append(element);
+
+    element.addEventListener("pointerdown", event => {
+      if (event.target === dragHandle || event.target === resizeHandle) return;
+      if (event.target !== content) return;
+      selectBlock(block.id);
+    });
+
+    content.addEventListener("pointerdown", () => selectBlock(block.id, false));
+    content.addEventListener("focus", () => {
+      selectedBlockId = block.id;
+      selectBlock(block.id);
+      canvasEditSnapshot = snapshotCanvas();
+    });
+    content.addEventListener("input", () => {
+      block.content = content.innerHTML;
+      markCanvasDirty();
+      if (canvasEditSnapshot && canvasEditSnapshot !== snapshotCanvas()) {
+        clearTimeout(canvasChangeTimer);
+        canvasChangeTimer = setTimeout(() => {
+          if (canvasEditSnapshot) pushUndo(canvasEditSnapshot);
+          canvasEditSnapshot = snapshotCanvas();
+        }, 350);
+      }
+    });
+    content.addEventListener("blur", () => {
+      clearTimeout(canvasChangeTimer);
+      if (canvasEditSnapshot && canvasEditSnapshot !== snapshotCanvas()) {
+        pushUndo(canvasEditSnapshot);
+      }
+      canvasEditSnapshot = null;
+    });
+
+    dragHandle.addEventListener("pointerdown", event => {
+      startBlockInteraction(event, block, "move");
+    });
+    resizeHandle.addEventListener("pointerdown", event => {
+      startBlockInteraction(event, block, "resize");
+    });
+  }
+}
+
+function selectBlock(id, focus = true) {
+  selectedBlockId = id;
+  els.canvas.querySelectorAll(".text-block").forEach(element => {
+    element.classList.toggle("selected", element.dataset.blockId === id);
+  });
+  if (focus) {
+    const element = els.canvas.querySelector(`[data-block-id="${CSS.escape(id)}"] .text-block-content`);
+    element?.focus();
+  }
+}
+
+function markCanvasDirty() {
+  dirty = true;
+  els.saveButton.disabled = false;
+  scheduleAutosave();
+}
+
+function setCanvasZoom(next) {
+  const node = findNode(selectedId);
+  if (!node || node.type !== "page") return;
+  const canvas = ensureCanvas(node);
+  canvas.zoom = Math.max(0.6, Math.min(2, next));
+  els.canvas.style.transform = `scale(${canvas.zoom})`;
+  els.canvasViewport.style.overflow = "auto";
+  zoom = Math.round(canvas.zoom * 100);
+  els.zoomLabel.textContent = `${zoom}%`;
+}
+
+function addTextBlock(x = null, y = null) {
+  const node = findNode(selectedId);
+  if (!node || node.type !== "page") {
+    toast("Select a page first.");
+    return;
+  }
+  const canvas = ensureCanvas(node);
+  const startSnapshot = snapshotCanvas();
+  const block = createTextBlock({
+    x: x === null ? 160 + canvas.blocks.length * 24 : x,
+    y: y === null ? 120 + canvas.blocks.length * 24 : y
+  });
+  canvas.blocks.push(block);
+  selectedBlockId = block.id;
+  pushUndo(startSnapshot);
+  markCanvasDirty();
+  renderCanvas();
+  requestAnimationFrame(() => {
+    els.canvas.querySelector(`[data-block-id="${CSS.escape(block.id)}"] .text-block-content`)?.focus();
+  });
+}
+
+function startBlockInteraction(event, block, mode) {
+  event.preventDefault();
+  event.stopPropagation();
+  selectBlock(block.id, false);
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const originalX = block.x;
+  const originalY = block.y;
+  const originalWidth = block.width;
+  const originalHeight = block.height;
+  const startSnapshot = snapshotCanvas();
+  const zoomScale = ensureCanvas(findNode(selectedId)).zoom || 1;
+  canvasInteraction = { block, mode, startSnapshot };
+  event.currentTarget.setPointerCapture?.(event.pointerId);
+
+  function move(pointerEvent) {
+    const dx = (pointerEvent.clientX - startX) / zoomScale;
+    const dy = (pointerEvent.clientY - startY) / zoomScale;
+    if (mode === "move") {
+      block.x = Math.max(0, Math.round(originalX + dx));
+      block.y = Math.max(0, Math.round(originalY + dy));
+    } else {
+      block.width = Math.max(80, Math.round(originalWidth + dx));
+      block.height = Math.max(48, Math.round(originalHeight + dy));
+    }
+    const element = els.canvas.querySelector(`[data-block-id="${CSS.escape(block.id)}"]`);
+    if (element) {
+      element.style.left = `${block.x}px`;
+      element.style.top = `${block.y}px`;
+      element.style.width = `${block.width}px`;
+      element.style.height = `${block.height}px`;
+    }
+  }
+
+  function end() {
+    if (!canvasInteraction) return;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    if (startSnapshot !== snapshotCanvas()) {
+      pushUndo(startSnapshot);
+      markCanvasDirty();
+    }
+    canvasInteraction = null;
+  }
+
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end, { once: true });
+}
+
+function deleteSelectedBlock() {
+  const node = findNode(selectedId);
+  if (!node || !selectedBlockId) return;
+  const canvas = ensureCanvas(node);
+  const index = canvas.blocks.findIndex(block => block.id === selectedBlockId);
+  if (index === -1) return;
+  const startSnapshot = snapshotCanvas();
+  canvas.blocks.splice(index, 1);
+  selectedBlockId = null;
+  pushUndo(startSnapshot);
+  markCanvasDirty();
+  renderCanvas();
 }
 
 function renderTree() {
@@ -421,7 +754,7 @@ function createNode(type, parentId) {
     const name = values.name.trim();
     if (!name) return;
     const node = type === "page"
-      ? { id: uid("page"), type: "page", name, content: "" }
+      ? { id: uid("page"), type: "page", name, canvas: { width: 1600, height: 1000, zoom: 1, blocks: [] } }
       : { id: uid("folder"), type: "folder", name, expanded: true, children: [] };
     if (parentId) {
       const parent = findNode(parentId);
@@ -606,15 +939,14 @@ async function saveCurrent(successMessage = "Notebook saved") {
   const savedId = selectedId;
   const node = findNode(savedId);
   if (!node || node.type !== "page") return;
-  const content = els.editor.value;
-  node.content = content;
+  migrateLegacyPage(node);
+  const canvasState = cloneCanvasState(node);
   await persistNotebook();
-  if (selectedId === savedId && els.editor.value === content) {
+  if (selectedId === savedId && cloneCanvasState(node) === canvasState) {
     dirty = false;
     els.saveButton.disabled = true;
   }
   toast(successMessage);
-  renderPreview();
 }
 
 function scheduleAutosave() {
@@ -693,30 +1025,20 @@ function pushUndo(value) {
 
 function undo() {
   if (!undoStack.length) return;
-  const current = els.editor.value;
+  const current = snapshotCanvas();
   const previous = undoStack.pop();
   redoStack.push(current);
-  els.editor.value = previous;
-  previousEditorValue = previous;
-  dirty = true;
-  els.saveButton.disabled = false;
-  renderPreview();
+  restoreCanvasSnapshot(previous);
   updateHistoryButtons();
-  scheduleAutosave();
 }
 
 function redo() {
   if (!redoStack.length) return;
-  const current = els.editor.value;
+  const current = snapshotCanvas();
   const next = redoStack.pop();
   undoStack.push(current);
-  els.editor.value = next;
-  previousEditorValue = next;
-  dirty = true;
-  els.saveButton.disabled = false;
-  renderPreview();
+  restoreCanvasSnapshot(next);
   updateHistoryButtons();
-  scheduleAutosave();
 }
 
 function escapeHtml(value) {
@@ -726,104 +1048,15 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;");
 }
 
-function renderInline(value) {
-  let text = escapeHtml(value);
-  text = text.replace(/`([^`]+)`/g, "<code>$1</code>");
-  text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
-  text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  text = text.replace(/__([^_]+)__/g, "<strong>$1</strong>");
-  text = text.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
-  text = text.replace(/(^|[^_])_([^_]+)_/g, "$1<em>$2</em>");
-  return text;
-}
-
-function renderPreview() {
-  const source = els.editor.value;
-  const lines = source.replace(/\r\n/g, "\n").split("\n");
-  let html = "";
-  let inCode = false;
-  let code = [];
-  let inList = false;
-
-  function closeList() {
-    if (inList) {
-      html += "</ul>";
-      inList = false;
-    }
-  }
-
-  for (const line of lines) {
-    if (line.startsWith("```")) {
-      closeList();
-      if (inCode) {
-        html += `<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`;
-        code = [];
-        inCode = false;
-      } else {
-        inCode = true;
-      }
-      continue;
-    }
-    if (inCode) {
-      code.push(line);
-      continue;
-    }
-    if (!line.trim()) {
-      closeList();
-      continue;
-    }
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
-    if (heading) {
-      closeList();
-      const level = heading[1].length;
-      html += `<h${level}>${renderInline(heading[2])}</h${level}>`;
-      continue;
-    }
-    if (/^---+$/.test(line.trim())) {
-      closeList();
-      html += "<hr>";
-      continue;
-    }
-    if (line.startsWith("> ")) {
-      closeList();
-      html += `<blockquote>${renderInline(line.slice(2))}</blockquote>`;
-      continue;
-    }
-    const listItem = line.match(/^[-*]\s+(.+)$/);
-    if (listItem) {
-      if (!inList) {
-        html += "<ul>";
-        inList = true;
-      }
-      html += `<li>${renderInline(listItem[1])}</li>`;
-      continue;
-    }
-    closeList();
-    html += `<p>${renderInline(line)}</p>`;
-  }
-  if (inCode) html += `<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`;
-  closeList();
-  els.preview.innerHTML = html;
-}
-
 function setZoom(next) {
   zoom = Math.max(60, Math.min(200, next));
-  document.documentElement.style.setProperty("--editor-size", `${16 * zoom / 100}px`);
+  setCanvasZoom(zoom / 100);
   els.zoomLabel.textContent = `${zoom}%`;
 }
 
 function toggleTheme() {
   const current = document.documentElement.dataset.theme;
   document.documentElement.dataset.theme = current === "dark" ? "light" : "dark";
-}
-
-function setWorkspaceView(mode) {
-  if (!["editor", "both", "preview"].includes(mode)) return;
-  els.editorWorkspace.classList.toggle("editor-only", mode === "editor");
-  els.editorWorkspace.classList.toggle("preview-only", mode === "preview");
-  els.viewModeButtons.forEach(button => {
-    button.setAttribute("aria-pressed", String(button.dataset.viewMode === mode));
-  });
 }
 
 function openNotebookMenu(pinned = false) {
@@ -897,6 +1130,7 @@ async function openNotebook(id, discardConfirmed = false) {
   redoStack = [];
   els.notebookName.textContent = notebook.name;
   await dbPut("meta", { key: LAST_NOTEBOOK_KEY, value: id });
+  migrateNotebookData();
   renderTree();
   syncEditorToSelected();
   return true;
@@ -1135,6 +1369,13 @@ document.addEventListener("keydown", event => {
     closeContextMenu();
     closeModal();
     closeSaveMenu();
+    selectedBlockId = null;
+    els.canvas.querySelectorAll(".text-block").forEach(element => element.classList.remove("selected"));
+  }
+  const targetIsEditable = event.target?.isContentEditable || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
+  if ((event.key === "Delete" || event.key === "Backspace") && selectedBlockId && !targetIsEditable) {
+    event.preventDefault();
+    deleteSelectedBlock();
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
@@ -1179,27 +1420,29 @@ els.redoButton.addEventListener("click", redo);
 els.zoomOutButton.addEventListener("click", () => setZoom(zoom - 10));
 els.zoomInButton.addEventListener("click", () => setZoom(zoom + 10));
 els.themeButton.addEventListener("click", toggleTheme);
-els.viewModeButtons.forEach(button => {
-  button.addEventListener("click", () => setWorkspaceView(button.dataset.viewMode));
+els.addTextButton.addEventListener("click", () => addTextBlock());
+els.formatButtons.forEach(button => {
+  button.addEventListener("pointerdown", event => {
+    event.preventDefault();
+  });
+  button.addEventListener("click", () => {
+    if (!selectedBlockId) return;
+    const startSnapshot = snapshotCanvas();
+    document.execCommand(button.dataset.format, false);
+    if (startSnapshot !== snapshotCanvas()) {
+      pushUndo(startSnapshot);
+      markCanvasDirty();
+    }
+  });
 });
-setWorkspaceView(window.matchMedia("(max-width: 760px)").matches ? "editor" : "both");
-
-let previousEditorValue = "";
-els.editor.addEventListener("input", () => {
-  if (els.editor.disabled) return;
-  const value = els.editor.value;
-  if (value === previousEditorValue) return;
-  pushUndo(previousEditorValue);
-  dirty = true;
-  els.saveButton.disabled = false;
-  previousEditorValue = value;
-  renderPreview();
-  updateHistoryButtons();
-  scheduleAutosave();
-});
-
-els.editor.addEventListener("focus", () => {
-  previousEditorValue = els.editor.value;
+els.canvas.addEventListener("dblclick", event => {
+  if (event.target !== els.canvas) return;
+  const canvasRect = els.canvas.getBoundingClientRect();
+  const zoomScale = ensureCanvas(findNode(selectedId)).zoom || 1;
+  addTextBlock(
+    Math.round((event.clientX - canvasRect.left) / zoomScale),
+    Math.round((event.clientY - canvasRect.top) / zoomScale)
+  );
 });
 
 let resizing = false;

@@ -1,13 +1,14 @@
 # MyNotebook
 
-MyNotebook is a private, offline Markdown notebook for organizing notes in folders and pages.
+MyNotebook is a private, offline freeform notebook for organizing movable text blocks in folders and pages.
 
 ## Features
 
 - Multiple notebooks with folder and page organization
-- Markdown editor with live preview
+- Freeform canvas pages with movable and resizable text blocks
+- Rich text formatting, bullet and numbered lists, and text alignment
+- Drag, resize, zoom, and undo/redo controls
 - Auto-save enabled by default, saving page edits after 3 seconds of inactivity; toggle it from the Save dropdown
-- Editor-only, preview-only, and split views
 - Undo/redo, zoom, dark/light themes, and resizable sidebar
 - Spell/grammar checking and text-entry suggestions disabled
 - Drag-and-drop and context-menu organization
