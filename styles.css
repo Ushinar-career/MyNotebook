@@ -219,19 +219,20 @@ button { color: inherit; }
   background: var(--bg);
 }
 .canvas {
+  --canvas-grid-size: 20px;
   position: relative;
   width: 1600px;
   height: 1000px;
   transform-origin: top left;
   background-color: var(--bg);
   background-image: radial-gradient(var(--border) 0.6px, transparent 0.6px);
-  background-size: 20px 20px;
+  background-size: var(--canvas-grid-size) var(--canvas-grid-size);
   box-shadow: 0 0 0 1px var(--border);
 }
 .text-block {
   position: absolute;
   min-width: 80px;
-  min-height: 48px;
+  min-height: 60px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: color-mix(in srgb, var(--panel) 72%, transparent);

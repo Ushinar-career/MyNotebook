@@ -6,6 +6,7 @@ MyNotebook is a private, offline freeform notebook for organizing movable text b
 
 - Multiple notebooks with folder and page organization
 - Freeform canvas pages with movable and resizable text blocks
+- Block positions and sizes snap to the visible 20 px canvas grid when placing, moving, and resizing
 - Rich text formatting, bullet and numbered lists, and text alignment
 - Drag, resize, zoom, and undo/redo controls
 - Auto-save enabled by default, saving page edits after 3 seconds of inactivity; toggle it from the Save dropdown

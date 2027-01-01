@@ -5,6 +5,7 @@ const DB_VERSION = 2;
 const LAST_NOTEBOOK_KEY = "lastNotebookId";
 const AUTOSAVE_KEY = "autosaveEnabled";
 const MAX_FOLDER_DEPTH = 3;
+const CANVAS_GRID_SIZE = 20;
 
 const els = {
   sidebar: document.querySelector("#sidebar"),
@@ -227,6 +228,10 @@ function createTextBlock(options = {}) {
   };
 }
 
+function snapCanvasValue(value, minimum = 0) {
+  return Math.max(minimum, Math.round(value / CANVAS_GRID_SIZE) * CANVAS_GRID_SIZE);
+}
+
 function ensureCanvas(node) {
   if (!node.canvas || typeof node.canvas !== "object") {
     node.canvas = { width: 1600, height: 1000, zoom: 1, blocks: [] };
@@ -235,7 +240,10 @@ function ensureCanvas(node) {
   node.canvas.height ||= 1000;
   node.canvas.zoom ||= 1;
   node.canvas.blocks = Array.isArray(node.canvas.blocks)
-    ? node.canvas.blocks.filter(block => block && block.type === "text").map(block => createTextBlock(block))
+    ? node.canvas.blocks.filter(block => block && block.type === "text").map(block => {
+      Object.assign(block, createTextBlock(block));
+      return block;
+    })
     : [];
   return node.canvas;
 }
@@ -395,7 +403,7 @@ function renderCanvas() {
     const dragHandle = document.createElement("div");
     dragHandle.className = "text-block-drag";
     dragHandle.textContent = "••";
-    dragHandle.title = "Drag text block";
+    dragHandle.title = `Move text block (snap to ${CANVAS_GRID_SIZE}px grid)`;
 
     const content = document.createElement("div");
     content.className = "text-block-content";
@@ -408,7 +416,7 @@ function renderCanvas() {
 
     const resizeHandle = document.createElement("div");
     resizeHandle.className = "resize-handle";
-    resizeHandle.title = "Resize text block";
+    resizeHandle.title = `Resize text block (snap to ${CANVAS_GRID_SIZE}px grid)`;
 
     element.append(dragHandle, content, resizeHandle);
     els.canvas.append(element);
@@ -505,8 +513,8 @@ function addTextBlock(x = null, y = null) {
   const canvas = ensureCanvas(node);
   const startSnapshot = snapshotCanvas();
   const block = createTextBlock({
-    x: x === null ? 160 + canvas.blocks.length * 24 : x,
-    y: y === null ? 120 + canvas.blocks.length * 24 : y
+    x: snapCanvasValue(x === null ? 160 + canvas.blocks.length * 24 : x),
+    y: snapCanvasValue(y === null ? 120 + canvas.blocks.length * 24 : y)
   });
   canvas.blocks.push(block);
   selectedBlockId = block.id;
@@ -539,11 +547,11 @@ function startBlockInteraction(event, block, mode) {
     const dx = (pointerEvent.clientX - startX) / zoomScale;
     const dy = (pointerEvent.clientY - startY) / zoomScale;
     if (mode === "move") {
-      block.x = Math.max(0, Math.round(originalX + dx));
-      block.y = Math.max(0, Math.round(originalY + dy));
+      block.x = snapCanvasValue(originalX + dx);
+      block.y = snapCanvasValue(originalY + dy);
     } else {
-      block.width = Math.max(80, Math.round(originalWidth + dx));
-      block.height = Math.max(48, Math.round(originalHeight + dy));
+      block.width = snapCanvasValue(originalWidth + dx, 80);
+      block.height = snapCanvasValue(originalHeight + dy, 60);
     }
     const element = els.canvas.querySelector(`[data-block-id="${CSS.escape(block.id)}"]`);
     if (element) {
@@ -557,6 +565,7 @@ function startBlockInteraction(event, block, mode) {
   function end(pointerEvent) {
     if (!canvasInteraction) return;
     if (pointerEvent.pointerId !== pointerId) return;
+    move(pointerEvent);
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", end);
     window.removeEventListener("pointercancel", end);
@@ -958,17 +967,22 @@ async function persistNotebook(showSavedToast = false, savedMessage = "Notebook 
 
 async function saveCurrent(successMessage = "Notebook saved") {
   if (!notebook || !selectedId) return;
+  clearTimeout(autosaveTimer);
+  autosaveTimer = null;
   const savedId = selectedId;
   const node = findNode(savedId);
   if (!node || node.type !== "page") return;
   migrateLegacyPage(node);
-  const canvasState = cloneCanvasState(node);
-  await persistNotebook();
-  if (selectedId === savedId && cloneCanvasState(node) === canvasState) {
+  while (selectedId === savedId) {
+    const canvasState = snapshotCanvas();
+    await persistNotebook();
+    if (selectedId !== savedId) return;
+    if (snapshotCanvas() !== canvasState) continue;
     dirty = false;
     els.saveButton.disabled = true;
+    toast(successMessage);
+    return;
   }
-  toast(successMessage);
 }
 
 function scheduleAutosave() {
