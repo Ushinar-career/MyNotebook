@@ -435,6 +435,12 @@ function renderCanvas() {
     });
     content.addEventListener("input", () => {
       block.content = content.innerHTML;
+      growBlockToFitContent(block, content);
+      element.style.width = `${block.width}px`;
+      element.style.height = `${block.height}px`;
+      growCanvasToFit(canvas);
+      els.canvas.style.width = `${canvas.width}px`;
+      els.canvas.style.height = `${canvas.height}px`;
       markCanvasDirty();
       if (canvasEditSnapshot && canvasEditSnapshot !== snapshotCanvas()) {
         clearTimeout(canvasChangeTimer);
@@ -474,6 +480,9 @@ function renderCanvas() {
       startBlockInteraction(event, block, "resize");
     });
   }
+  growCanvasToFit(canvas);
+  els.canvas.style.width = `${canvas.width}px`;
+  els.canvas.style.height = `${canvas.height}px`;
 }
 
 function selectBlock(id, focus = true) {
@@ -491,6 +500,42 @@ function markCanvasDirty() {
   dirty = true;
   els.saveButton.disabled = false;
   scheduleAutosave();
+}
+
+function growCanvasToFit(canvas) {
+  let requiredWidth = canvas.width || 1600;
+  let requiredHeight = canvas.height || 1000;
+  for (const block of canvas.blocks) {
+    requiredWidth = Math.max(requiredWidth, block.x + block.width + CANVAS_GRID_SIZE * 4);
+    requiredHeight = Math.max(requiredHeight, block.y + block.height + CANVAS_GRID_SIZE * 4);
+  }
+  canvas.width = snapCanvasValue(requiredWidth);
+  canvas.height = snapCanvasValue(requiredHeight);
+}
+
+function growBlockToFitContent(block, content) {
+  if (!content.textContent.trim()) return;
+
+  const measurement = content.cloneNode(true);
+  measurement.contentEditable = "false";
+  Object.assign(measurement.style, {
+    position: "fixed",
+    left: "-100000px",
+    top: "0",
+    width: "max-content",
+    height: "max-content",
+    minWidth: "0",
+    minHeight: "0",
+    maxWidth: "none",
+    maxHeight: "none",
+    overflow: "visible"
+  });
+  document.body.append(measurement);
+  const bounds = measurement.getBoundingClientRect();
+  measurement.remove();
+
+  block.width = Math.max(block.width, snapCanvasValue(Math.ceil(bounds.width), 80));
+  block.height = Math.max(block.height, snapCanvasValue(Math.ceil(bounds.height), 60));
 }
 
 function setCanvasZoom(next) {
@@ -530,28 +575,31 @@ function startBlockInteraction(event, block, mode) {
   event.preventDefault();
   event.stopPropagation();
   selectBlock(block.id, false);
-  const startX = event.clientX;
-  const startY = event.clientY;
-  const originalX = block.x;
-  const originalY = block.y;
-  const originalWidth = block.width;
-  const originalHeight = block.height;
+  const canvas = ensureCanvas(findNode(selectedId));
+  const viewportRect = els.canvasViewport.getBoundingClientRect();
+  const canvasRect = els.canvas.getBoundingClientRect();
+  const initialCanvasX = (event.clientX - canvasRect.left) / canvas.zoom;
+  const initialCanvasY = (event.clientY - canvasRect.top) / canvas.zoom;
+  const pointerOffsetX = mode === "move" ? initialCanvasX - block.x : initialCanvasX - block.x - block.width;
+  const pointerOffsetY = mode === "move" ? initialCanvasY - block.y : initialCanvasY - block.y - block.height;
   const startSnapshot = snapshotCanvas();
-  const zoomScale = ensureCanvas(findNode(selectedId)).zoom || 1;
   const pointerId = event.pointerId;
   canvasInteraction = { block, mode, startSnapshot };
   event.currentTarget.setPointerCapture?.(event.pointerId);
+  let pointerX = event.clientX;
+  let pointerY = event.clientY;
+  let autoScrollFrame = null;
 
-  function move(pointerEvent) {
-    if (pointerEvent.pointerId !== pointerId) return;
-    const dx = (pointerEvent.clientX - startX) / zoomScale;
-    const dy = (pointerEvent.clientY - startY) / zoomScale;
+  function moveAt(clientX, clientY) {
+    const currentCanvasRect = els.canvas.getBoundingClientRect();
+    const canvasX = (clientX - currentCanvasRect.left) / canvas.zoom;
+    const canvasY = (clientY - currentCanvasRect.top) / canvas.zoom;
     if (mode === "move") {
-      block.x = snapCanvasValue(originalX + dx);
-      block.y = snapCanvasValue(originalY + dy);
+      block.x = snapCanvasValue(canvasX - pointerOffsetX);
+      block.y = snapCanvasValue(canvasY - pointerOffsetY);
     } else {
-      block.width = snapCanvasValue(originalWidth + dx, 80);
-      block.height = snapCanvasValue(originalHeight + dy, 60);
+      block.width = snapCanvasValue(canvasX - block.x - pointerOffsetX, 80);
+      block.height = snapCanvasValue(canvasY - block.y - pointerOffsetY, 60);
     }
     const element = els.canvas.querySelector(`[data-block-id="${CSS.escape(block.id)}"]`);
     if (element) {
@@ -559,6 +607,37 @@ function startBlockInteraction(event, block, mode) {
       element.style.top = `${block.y}px`;
       element.style.width = `${block.width}px`;
       element.style.height = `${block.height}px`;
+    }
+    growCanvasToFit(canvas);
+    els.canvas.style.width = `${canvas.width}px`;
+    els.canvas.style.height = `${canvas.height}px`;
+  }
+
+  function move(pointerEvent) {
+    if (pointerEvent.pointerId !== pointerId) return;
+    pointerX = pointerEvent.clientX;
+    pointerY = pointerEvent.clientY;
+    moveAt(pointerX, pointerY);
+  }
+
+  function autoScroll() {
+    if (!canvasInteraction) return;
+    const edgeSize = 48;
+    const maxSpeed = 18;
+    const distanceToRight = viewportRect.right - pointerX;
+    const distanceToBottom = viewportRect.bottom - pointerY;
+    if (distanceToRight < edgeSize && distanceToRight >= 0) {
+      els.canvasViewport.scrollLeft += maxSpeed * (1 - distanceToRight / edgeSize);
+    }
+    if (distanceToBottom < edgeSize && distanceToBottom >= 0) {
+      els.canvasViewport.scrollTop += maxSpeed * (1 - distanceToBottom / edgeSize);
+    }
+    if ((distanceToRight < edgeSize && distanceToRight >= 0) ||
+        (distanceToBottom < edgeSize && distanceToBottom >= 0)) {
+      moveAt(pointerX, pointerY);
+      autoScrollFrame = requestAnimationFrame(autoScroll);
+    } else {
+      autoScrollFrame = null;
     }
   }
 
@@ -569,6 +648,7 @@ function startBlockInteraction(event, block, mode) {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", end);
     window.removeEventListener("pointercancel", end);
+    if (autoScrollFrame !== null) cancelAnimationFrame(autoScrollFrame);
     if (startSnapshot !== snapshotCanvas()) {
       pushUndo(startSnapshot);
       markCanvasDirty();
@@ -579,6 +659,7 @@ function startBlockInteraction(event, block, mode) {
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", end);
   window.addEventListener("pointercancel", end);
+  autoScrollFrame = requestAnimationFrame(autoScroll);
 }
 
 function deleteSelectedBlock() {
