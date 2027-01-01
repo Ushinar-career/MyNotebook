@@ -107,6 +107,34 @@ button { color: inherit; }
 .primary-button { border-color: var(--accent); background: var(--accent); color: white; padding: 0 14px; }
 :root[data-theme="light"] .primary-button { color: white; }
 .secondary-button { padding: 0 14px; }
+.save-control { position: relative; display: flex; }
+.save-button { border-radius: 6px 0 0 6px; }
+.save-menu-button { min-width: 30px; padding: 0 7px; border-left: 1px solid rgba(255, 255, 255, 0.28); border-radius: 0 6px 6px 0; }
+.save-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 160px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 12px 35px rgba(0, 0, 0, 0.32);
+}
+.save-menu[hidden] { display: none; }
+.save-menu button {
+  width: 100%;
+  min-height: 34px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  text-align: left;
+  padding: 0 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.save-menu button:hover, .save-menu button:focus-visible { background: var(--panel-strong); }
 
 .tree {
   flex: 1;

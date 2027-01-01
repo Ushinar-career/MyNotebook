@@ -3,6 +3,7 @@
 const DB_NAME = "mynotebook-db";
 const DB_VERSION = 1;
 const LAST_NOTEBOOK_KEY = "lastNotebookId";
+const AUTOSAVE_KEY = "autosaveEnabled";
 const MAX_FOLDER_DEPTH = 3;
 
 const els = {
@@ -18,6 +19,10 @@ const els = {
   preview: document.querySelector("#preview"),
   viewModeButtons: document.querySelectorAll("[data-view-mode]"),
   saveButton: document.querySelector("#saveButton"),
+  saveControl: document.querySelector("#saveControl"),
+  saveMenuButton: document.querySelector("#saveMenuButton"),
+  saveMenu: document.querySelector("#saveMenu"),
+  autosaveToggle: document.querySelector("#autosaveToggle"),
   undoButton: document.querySelector("#undoButton"),
   redoButton: document.querySelector("#redoButton"),
   zoomOutButton: document.querySelector("#zoomOutButton"),
@@ -39,6 +44,8 @@ let notebooks = [];
 let notebook = null;
 let selectedId = null;
 let dirty = false;
+let autosaveEnabled = true;
+let autosaveTimer = null;
 let undoStack = [];
 let redoStack = [];
 let zoom = 100;
@@ -354,6 +361,14 @@ function openContextMenu(x, y, node = null) {
   els.contextMenu.style.top = `${Math.min(y, window.innerHeight - (els.contextMenu.offsetHeight || 300))}px`;
 }
 
+function openSidebarMenu(pinned = false) {
+  if (!pinned && notebookMenuPinned) return;
+  const rect = els.sidebarMenuButton.getBoundingClientRect();
+  openContextMenu(rect.right - 190, rect.bottom + 4, null);
+  notebookMenuActive = true;
+  notebookMenuPinned = pinned;
+}
+
 function closeContextMenu() {
   clearTimeout(notebookMenuCloseTimer);
   notebookMenuCloseTimer = null;
@@ -369,6 +384,12 @@ function openModal(title, fields, submitLabel, onSubmit) {
     const label = document.createElement("label");
     label.textContent = field.label;
     const input = document.createElement(field.tag || "input");
+    if (input instanceof HTMLInputElement && input.type !== "hidden") {
+      input.autocomplete = "off";
+      input.setAttribute("autocorrect", "off");
+      input.setAttribute("autocapitalize", "off");
+      input.spellcheck = false;
+    }
     input.name = field.name;
     input.value = field.value || "";
     if (field.placeholder) input.placeholder = field.placeholder;
@@ -396,7 +417,7 @@ function closeModal() {
 
 function createNode(type, parentId) {
   if (!notebook) return;
-  openModal(`Create ${type}`, [{ name: "name", label: "Name", placeholder: `New ${type}` }], "Create", values => {
+  openModal(`Create ${type}`, [{ name: "name", label: "Name", placeholder: `New ${type}` }], "Create", async values => {
     const name = values.name.trim();
     if (!name) return;
     const node = type === "page"
@@ -415,7 +436,7 @@ function createNode(type, parentId) {
       undoStack = [];
       redoStack = [];
     }
-    persistNotebook();
+    await persistNotebook(autosaveEnabled, "Auto-saved");
     renderTree();
     syncEditorToSelected();
   });
@@ -542,9 +563,21 @@ function showMoveModal(id) {
   });
 }
 
-function openPage(id) {
+async function openPage(id) {
   if (selectedId === id) return;
-  if (dirty && !window.confirm("Discard unsaved changes and switch pages?")) return;
+  if (dirty && autosaveEnabled) {
+    try {
+      await flushAutosave();
+    } catch (error) {
+      toast(error.message || "Could not save notebook.");
+      return;
+    }
+  }
+  if (dirty && !window.confirm("Discard unsaved changes and switch pages?")) {
+    return;
+  }
+  clearTimeout(autosaveTimer);
+  autosaveTimer = null;
   selectedId = id;
   dirty = false;
   undoStack = [];
@@ -560,23 +593,90 @@ function persistLastLocation() {
   dbPut("meta", { key: `lastLocation:${notebook.id}`, value: selectedId });
 }
 
-async function persistNotebook(showSavedToast = false) {
+async function persistNotebook(showSavedToast = false, savedMessage = "Notebook saved") {
   if (!notebook) return;
   notebook.updatedAt = new Date().toISOString();
   await dbPut("notebooks", notebook);
   notebooks = await dbGetAll("notebooks");
-  if (showSavedToast) toast("Notebook saved");
+  if (showSavedToast) toast(savedMessage);
 }
 
-function saveCurrent() {
+async function saveCurrent(successMessage = "Notebook saved") {
   if (!notebook || !selectedId) return;
-  const node = findNode(selectedId);
+  const savedId = selectedId;
+  const node = findNode(savedId);
   if (!node || node.type !== "page") return;
-  node.content = els.editor.value;
-  dirty = false;
-  els.saveButton.disabled = true;
-  persistNotebook(true);
+  const content = els.editor.value;
+  node.content = content;
+  await persistNotebook();
+  if (selectedId === savedId && els.editor.value === content) {
+    dirty = false;
+    els.saveButton.disabled = true;
+  }
+  toast(successMessage);
   renderPreview();
+}
+
+function scheduleAutosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = null;
+  if (!autosaveEnabled || !dirty) return;
+  autosaveTimer = setTimeout(() => {
+    autosaveTimer = null;
+    if (autosaveEnabled && dirty) {
+      saveCurrent("Auto-saved").catch(error => toast(error.message || "Could not save notebook."));
+    }
+  }, 3000);
+}
+
+async function flushAutosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = null;
+  while (autosaveEnabled && dirty) {
+    const node = findNode(selectedId);
+    if (!node || node.type !== "page") return false;
+    await saveCurrent("Auto-saved");
+  }
+  return !dirty;
+}
+
+function closeSaveMenu() {
+  els.saveMenu.hidden = true;
+  els.saveMenuButton.setAttribute("aria-expanded", "false");
+}
+
+function updateSaveButtonLabel() {
+  els.saveButton.textContent = autosaveEnabled ? "Auto-save" : "Save";
+  els.saveButton.title = autosaveEnabled ? "Save now" : "Save changes";
+}
+
+function toggleSaveMenu() {
+  if (!els.saveMenu.hidden) {
+    closeSaveMenu();
+    return;
+  }
+  els.autosaveToggle.textContent = autosaveEnabled ? "Turn off auto-save" : "Turn on auto-save";
+  els.saveMenu.hidden = false;
+  els.saveMenuButton.setAttribute("aria-expanded", "true");
+}
+
+function setAutosaveEnabled(enabled) {
+  if (enabled === autosaveEnabled) return;
+  try {
+    localStorage.setItem(AUTOSAVE_KEY, String(enabled));
+  } catch (error) {
+    toast(error.message || "Could not save auto-save preference.");
+    return;
+  }
+  autosaveEnabled = enabled;
+  updateSaveButtonLabel();
+  if (enabled) {
+    scheduleAutosave();
+  } else {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+  }
+  closeSaveMenu();
 }
 
 function updateHistoryButtons() {
@@ -602,6 +702,7 @@ function undo() {
   els.saveButton.disabled = false;
   renderPreview();
   updateHistoryButtons();
+  scheduleAutosave();
 }
 
 function redo() {
@@ -615,6 +716,7 @@ function redo() {
   els.saveButton.disabled = false;
   renderPreview();
   updateHistoryButtons();
+  scheduleAutosave();
 }
 
 function escapeHtml(value) {
@@ -768,7 +870,7 @@ function createNotebookModal() {
   openModal("New Notebook", [{ name: "name", label: "Name", placeholder: "Notebook name" }], "Create", async values => {
     const name = values.name.trim();
     if (!name) return;
-    if (dirty && !window.confirm("Discard unsaved changes and create a new notebook?")) return;
+    if (dirty && !autosaveEnabled && !window.confirm("Discard unsaved changes and create a new notebook?")) return;
     const next = createNotebook(name);
     await dbPut("notebooks", next);
     notebooks = await dbGetAll("notebooks");
@@ -777,7 +879,13 @@ function createNotebookModal() {
 }
 
 async function openNotebook(id, discardConfirmed = false) {
-  if (dirty && !discardConfirmed && !window.confirm("Discard unsaved changes and switch notebooks?")) return false;
+  if (dirty && autosaveEnabled) {
+    const saved = await flushAutosave();
+    if (!saved) return false;
+  }
+  if (dirty && !discardConfirmed && !window.confirm("Discard unsaved changes and switch notebooks?")) {
+    return false;
+  }
   const next = notebooks.find(item => item.id === id);
   if (!next) return false;
   notebook = clone(next);
@@ -1026,10 +1134,11 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
     closeContextMenu();
     closeModal();
+    closeSaveMenu();
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
-    saveCurrent();
+    saveCurrent().catch(error => toast(error.message || "Could not save notebook."));
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
     event.preventDefault();
@@ -1047,7 +1156,9 @@ els.tree.addEventListener("contextmenu", event => {
     openContextMenu(event.clientX, event.clientY, null);
   }
 });
-els.sidebarMenuButton.addEventListener("click", event => openContextMenu(event.currentTarget.getBoundingClientRect().right - 190, event.currentTarget.getBoundingClientRect().bottom + 4, null));
+els.sidebarMenuButton.addEventListener("mouseenter", () => openSidebarMenu());
+els.sidebarMenuButton.addEventListener("mouseleave", scheduleNotebookMenuClose);
+els.sidebarMenuButton.addEventListener("click", () => openSidebarMenu(true));
 els.notebookMenuButton.addEventListener("mouseenter", () => openNotebookMenu());
 els.notebookMenuButton.addEventListener("mouseleave", scheduleNotebookMenuClose);
 els.notebookMenuButton.addEventListener("click", () => openNotebookMenu(true));
@@ -1055,7 +1166,14 @@ els.contextMenu.addEventListener("mouseenter", () => {
   if (notebookMenuActive) clearTimeout(notebookMenuCloseTimer);
 });
 els.contextMenu.addEventListener("mouseleave", scheduleNotebookMenuClose);
-els.saveButton.addEventListener("click", saveCurrent);
+els.saveButton.addEventListener("click", () => {
+  saveCurrent().catch(error => toast(error.message || "Could not save notebook."));
+});
+els.saveMenuButton.addEventListener("click", toggleSaveMenu);
+els.autosaveToggle.addEventListener("click", () => setAutosaveEnabled(!autosaveEnabled));
+document.addEventListener("click", event => {
+  if (!els.saveControl.contains(event.target)) closeSaveMenu();
+});
 els.undoButton.addEventListener("click", undo);
 els.redoButton.addEventListener("click", redo);
 els.zoomOutButton.addEventListener("click", () => setZoom(zoom - 10));
@@ -1077,6 +1195,7 @@ els.editor.addEventListener("input", () => {
   previousEditorValue = value;
   renderPreview();
   updateHistoryButtons();
+  scheduleAutosave();
 });
 
 els.editor.addEventListener("focus", () => {
@@ -1104,6 +1223,8 @@ window.addEventListener("beforeunload", event => {
 
 async function initialize() {
   setTheme();
+  autosaveEnabled = localStorage.getItem(AUTOSAVE_KEY) !== "false";
+  updateSaveButtonLabel();
   db = await openDatabase();
   notebooks = await dbGetAll("notebooks");
   if (!notebooks.length) {

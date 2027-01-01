@@ -9,7 +9,7 @@
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
-  <body>
+  <body spellcheck="false" autocorrect="off" autocapitalize="off">
     <div class="app-shell">
       <aside class="sidebar" id="sidebar">
         <header class="sidebar-header">
@@ -39,12 +39,18 @@
             <span class="zoom-label" id="zoomLabel">100%</span>
             <button class="icon-button" id="zoomInButton" type="button" title="Zoom in" aria-label="Zoom in">+</button>
             <button class="icon-button" id="themeButton" type="button" title="Toggle theme" aria-label="Toggle theme">◐</button>
-            <button class="primary-button" id="saveButton" type="button" disabled>Save</button>
+            <div class="save-control" id="saveControl">
+              <button class="primary-button save-button" id="saveButton" type="button" disabled>Save</button>
+              <button class="primary-button save-menu-button" id="saveMenuButton" type="button" aria-label="Auto-save options" aria-haspopup="menu" aria-expanded="false">▾</button>
+              <div class="save-menu" id="saveMenu" role="menu" hidden>
+                <button type="button" role="menuitem" id="autosaveToggle">Turn off auto-save</button>
+              </div>
+            </div>
           </div>
         </header>
 
         <div class="editor-workspace" id="editorWorkspace">
-          <textarea id="editor" class="editor" aria-label="Markdown editor" spellcheck="true" placeholder="Select a page or create one to start writing."></textarea>
+          <textarea id="editor" class="editor" aria-label="Markdown editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Select a page or create one to start writing."></textarea>
           <article id="preview" class="preview" aria-label="Markdown preview"></article>
         </div>
       </main>
@@ -52,7 +58,7 @@
 
     <div class="context-menu" id="contextMenu" role="menu" hidden></div>
     <div class="modal-backdrop" id="modalBackdrop" hidden>
-      <form class="modal" id="modal" method="dialog">
+      <form class="modal" id="modal" method="dialog" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off">
         <h2 id="modalTitle"></h2>
         <div id="modalFields"></div>
         <div class="modal-actions">
