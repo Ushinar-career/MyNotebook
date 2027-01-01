@@ -1,0 +1,938 @@
+"use strict";
+
+const DB_NAME = "mynotebook-db";
+const DB_VERSION = 1;
+const LAST_NOTEBOOK_KEY = "lastNotebookId";
+const MAX_FOLDER_DEPTH = 3;
+
+const els = {
+  sidebar: document.querySelector("#sidebar"),
+  sidebarResizer: document.querySelector("#sidebarResizer"),
+  notebookMenuButton: document.querySelector("#notebookMenuButton"),
+  notebookName: document.querySelector("#notebookName"),
+  sidebarMenuButton: document.querySelector("#sidebarMenuButton"),
+  tree: document.querySelector("#tree"),
+  breadcrumb: document.querySelector("#breadcrumb"),
+  editor: document.querySelector("#editor"),
+  preview: document.querySelector("#preview"),
+  saveButton: document.querySelector("#saveButton"),
+  undoButton: document.querySelector("#undoButton"),
+  redoButton: document.querySelector("#redoButton"),
+  zoomOutButton: document.querySelector("#zoomOutButton"),
+  zoomInButton: document.querySelector("#zoomInButton"),
+  zoomLabel: document.querySelector("#zoomLabel"),
+  themeButton: document.querySelector("#themeButton"),
+  contextMenu: document.querySelector("#contextMenu"),
+  modalBackdrop: document.querySelector("#modalBackdrop"),
+  modal: document.querySelector("#modal"),
+  modalTitle: document.querySelector("#modalTitle"),
+  modalFields: document.querySelector("#modalFields"),
+  modalCancel: document.querySelector("#modalCancel"),
+  modalSubmit: document.querySelector("#modalSubmit"),
+  toastRegion: document.querySelector("#toastRegion")
+};
+
+let db;
+let notebooks = [];
+let notebook = null;
+let selectedId = null;
+let dirty = false;
+let undoStack = [];
+let redoStack = [];
+let zoom = 100;
+let modalSubmitHandler = null;
+
+function uid(prefix = "node") {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function openDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains("notebooks")) {
+        database.createObjectStore("notebooks", { keyPath: "id" });
+      }
+      if (!database.objectStoreNames.contains("meta")) {
+        database.createObjectStore("meta", { keyPath: "key" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function dbGetAll(storeName) {
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(storeName, "readonly");
+    const request = transaction.objectStore(storeName).getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function dbGet(storeName, key) {
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(storeName, "readonly");
+    const request = transaction.objectStore(storeName).get(key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function dbPut(storeName, value) {
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(storeName, "readwrite");
+    transaction.objectStore(storeName).put(value);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+}
+
+function dbDelete(storeName, key) {
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(storeName, "readwrite");
+    transaction.objectStore(storeName).delete(key);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+}
+
+function createNotebook(name) {
+  return {
+    id: uid("notebook"),
+    name,
+    version: 1,
+    root: [],
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function toast(message) {
+  const element = document.createElement("div");
+  element.className = "toast";
+  element.textContent = message;
+  els.toastRegion.append(element);
+  setTimeout(() => element.remove(), 4200);
+}
+
+function setTheme() {
+  document.documentElement.dataset.theme = "dark";
+}
+
+function findNode(id, nodes = notebook?.root || []) {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    if (node.children) {
+      const found = findNode(id, node.children);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function findParent(id, nodes = notebook?.root || []) {
+  for (let index = 0; index < nodes.length; index += 1) {
+    if (nodes[index].id === id) return { parent: null, siblings: nodes, index };
+  }
+  for (const node of nodes) {
+    if (node.children) {
+      const found = findParentInChildren(id, node);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function findParentInChildren(id, folder) {
+  for (let index = 0; index < folder.children.length; index += 1) {
+    if (folder.children[index].id === id) {
+      return { parent: folder, siblings: folder.children, index };
+    }
+  }
+  for (const node of folder.children) {
+    if (node.children) {
+      const found = findParentInChildren(id, node);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function getNodeDepth(id) {
+  function visit(nodes, depth) {
+    for (const node of nodes) {
+      if (node.id === id) return depth;
+      if (node.children) {
+        const found = visit(node.children, depth + 1);
+        if (found !== null) return found;
+      }
+    }
+    return null;
+  }
+  return visit(notebook.root, 0);
+}
+
+function getPath(id) {
+  const parts = [];
+  function visit(nodes) {
+    for (const node of nodes) {
+      if (node.id === id) {
+        parts.push(node.name);
+        return true;
+      }
+      if (node.children && visit(node.children)) {
+        parts.unshift(node.name);
+        return true;
+      }
+    }
+    return false;
+  }
+  visit(notebook?.root || []);
+  return parts;
+}
+
+function syncEditorToSelected() {
+  const node = findNode(selectedId);
+  if (!node || node.type !== "page") {
+    els.editor.value = "";
+    previousEditorValue = "";
+    els.editor.disabled = true;
+    els.preview.innerHTML = "";
+    els.breadcrumb.textContent = "No page selected";
+    els.saveButton.disabled = true;
+    return;
+  }
+  els.editor.disabled = false;
+  els.editor.value = node.content || "";
+  previousEditorValue = els.editor.value;
+  els.breadcrumb.textContent = getPath(node.id).join(" / ");
+  renderPreview();
+  updateHistoryButtons();
+  els.saveButton.disabled = !dirty;
+}
+
+function renderTree() {
+  els.tree.replaceChildren();
+  if (!notebook) return;
+
+  function appendNodes(nodes, depth) {
+    for (const node of nodes) {
+      const row = document.createElement("div");
+      row.className = `tree-row${node.id === selectedId ? " selected" : ""}`;
+      row.dataset.id = node.id;
+      row.style.paddingLeft = `${8 + depth * 16}px`;
+      row.setAttribute("role", "treeitem");
+      row.setAttribute("aria-expanded", node.type === "folder" ? String(Boolean(node.expanded)) : "false");
+      row.draggable = true;
+
+      const collapse = document.createElement("span");
+      if (node.type === "folder") {
+        const hasChildren = node.children && node.children.length > 0;
+        collapse.className = `collapse${hasChildren ? "" : " disabled"}`;
+        collapse.textContent = node.expanded ? "▾" : "▸";
+        collapse.addEventListener("click", event => {
+          event.stopPropagation();
+          if (!hasChildren) return;
+          node.expanded = !node.expanded;
+          renderTree();
+        });
+      } else {
+        collapse.className = "collapse";
+      }
+
+      const icon = document.createElement("span");
+      icon.className = node.type === "folder" ? "folder-icon" : "page-icon";
+      icon.textContent = node.type === "folder" ? "▱" : "◧";
+
+      const label = document.createElement("span");
+      label.className = "tree-label";
+      label.textContent = node.name;
+
+      row.append(collapse, icon, label);
+      row.addEventListener("click", () => {
+        if (node.type === "folder") {
+          if (node.children?.length) {
+            node.expanded = !node.expanded;
+            renderTree();
+          }
+          return;
+        }
+        openPage(node.id);
+      });
+      row.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        openContextMenu(event.clientX, event.clientY, node);
+      });
+      row.addEventListener("dragstart", event => {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", node.id);
+      });
+      row.addEventListener("dragover", event => {
+        event.preventDefault();
+        row.classList.add("drag-over");
+      });
+      row.addEventListener("dragleave", () => row.classList.remove("drag-over"));
+      row.addEventListener("drop", event => {
+        event.preventDefault();
+        row.classList.remove("drag-over");
+        const sourceId = event.dataTransfer.getData("text/plain");
+        if (node.type === "folder") moveNodeToFolder(sourceId, node.id);
+        else moveNodeBefore(sourceId, node.id);
+      });
+      els.tree.append(row);
+
+      if (node.type === "folder" && node.expanded) appendNodes(node.children, depth + 1);
+    }
+  }
+
+  appendNodes(notebook.root, 0);
+}
+
+function openContextMenu(x, y, node = null) {
+  els.contextMenu.replaceChildren();
+  const actions = [];
+
+  if (node) {
+    if (node.type === "page") {
+      actions.push(["Open", () => openPage(node.id)]);
+    }
+    actions.push(
+      ["Create Page", () => createNode("page", node.type === "folder" ? node.id : null)],
+      ["Create Folder", () => createNode("folder", node.type === "folder" ? node.id : null)],
+      ["Rename", () => renameNode(node.id)],
+      ["Move...", () => showMoveModal(node.id)],
+      ["Move Up", () => moveNodeByOffset(node.id, -1)],
+      ["Move Down", () => moveNodeByOffset(node.id, 1)],
+      ["Delete", () => deleteNode(node.id), "danger"]
+    );
+  } else {
+    actions.push(
+      ["Create Page", () => createNode("page", null)],
+      ["Create Folder", () => createNode("folder", null)]
+    );
+  }
+
+  for (const [label, handler, className] of actions) {
+    if (label === "Create Folder" && node?.type === "folder" && getNodeDepth(node.id) >= MAX_FOLDER_DEPTH) continue;
+    if (label === "Create Page" && node?.type === "folder" && getNodeDepth(node.id) > MAX_FOLDER_DEPTH) continue;
+    if ((label === "Create Page" || label === "Create Folder") && node?.type === "page") continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    if (className) button.className = className;
+    button.addEventListener("click", () => {
+      closeContextMenu();
+      handler();
+    });
+    els.contextMenu.append(button);
+  }
+
+  els.contextMenu.hidden = false;
+  const rect = els.contextMenu.getBoundingRect?.();
+  els.contextMenu.style.left = `${Math.min(x, window.innerWidth - 210)}px`;
+  els.contextMenu.style.top = `${Math.min(y, window.innerHeight - (els.contextMenu.offsetHeight || 300))}px`;
+}
+
+function closeContextMenu() {
+  els.contextMenu.hidden = true;
+}
+
+function openModal(title, fields, submitLabel, onSubmit) {
+  els.modalTitle.textContent = title;
+  els.modalFields.replaceChildren();
+  for (const field of fields) {
+    const label = document.createElement("label");
+    label.textContent = field.label;
+    const input = document.createElement(field.tag || "input");
+    input.name = field.name;
+    input.value = field.value || "";
+    if (field.placeholder) input.placeholder = field.placeholder;
+    if (field.options) {
+      for (const option of field.options) {
+        const optionElement = document.createElement("option");
+        optionElement.value = option.value;
+        optionElement.textContent = option.label;
+        if (option.value === field.value) optionElement.selected = true;
+        input.append(optionElement);
+      }
+    }
+    els.modalFields.append(label, input);
+  }
+  els.modalSubmit.textContent = submitLabel;
+  modalSubmitHandler = onSubmit;
+  els.modalBackdrop.hidden = false;
+  requestAnimationFrame(() => els.modalFields.querySelector("input, select")?.focus());
+}
+
+function closeModal() {
+  els.modalBackdrop.hidden = true;
+  modalSubmitHandler = null;
+}
+
+function createNode(type, parentId) {
+  if (!notebook) return;
+  openModal(`Create ${type}`, [{ name: "name", label: "Name", placeholder: `New ${type}` }], "Create", values => {
+    const name = values.name.trim();
+    if (!name) return;
+    const node = type === "page"
+      ? { id: uid("page"), type: "page", name, content: "" }
+      : { id: uid("folder"), type: "folder", name, expanded: true, children: [] };
+    if (parentId) {
+      const parent = findNode(parentId);
+      if (parent?.children) parent.children.push(node);
+    } else {
+      notebook.root.push(node);
+    }
+    notebook.updatedAt = new Date().toISOString();
+    if (type === "page") {
+      selectedId = node.id;
+      dirty = false;
+      undoStack = [];
+      redoStack = [];
+    }
+    persistNotebook();
+    renderTree();
+    syncEditorToSelected();
+  });
+}
+
+function renameNode(id) {
+  const node = findNode(id);
+  if (!node) return;
+  openModal("Rename", [{ name: "name", label: "Name", value: node.name }], "Rename", values => {
+    const name = values.name.trim();
+    if (!name) return;
+    node.name = name;
+    notebook.updatedAt = new Date().toISOString();
+    persistNotebook();
+    renderTree();
+    syncEditorToSelected();
+  });
+}
+
+function deleteNode(id) {
+  const node = findNode(id);
+  if (!node) return;
+  if (!window.confirm(`Delete "${node.name}"?`)) return;
+  const location = findParent(id);
+  if (!location) return;
+  location.siblings.splice(location.index, 1);
+  if (selectedId === id || (node.children && containsNode(node, selectedId))) {
+    selectedId = null;
+    dirty = false;
+  }
+  notebook.updatedAt = new Date().toISOString();
+  persistNotebook();
+  renderTree();
+  syncEditorToSelected();
+}
+
+function containsNode(folder, id) {
+  if (folder.id === id) return true;
+  return folder.children?.some(child => containsNode(child, id)) || false;
+}
+
+function moveNodeByOffset(id, offset) {
+  const location = findParent(id);
+  if (!location) return;
+  const target = location.index + offset;
+  if (target < 0 || target >= location.siblings.length) return;
+  const [node] = location.siblings.splice(location.index, 1);
+  location.siblings.splice(target, 0, node);
+  notebook.updatedAt = new Date().toISOString();
+  persistNotebook();
+  renderTree();
+}
+
+function moveNodeBefore(sourceId, targetId) {
+  if (sourceId === targetId) return;
+  const source = findParent(sourceId);
+  const target = findParent(targetId);
+  if (!source || !target) return;
+  const node = source.siblings[source.index];
+  if (containsNode(node, targetId)) return;
+  source.siblings.splice(source.index, 1);
+  let targetIndex = target.siblings.findIndex(item => item.id === targetId);
+  if (source.siblings === target.siblings && source.index < targetIndex) targetIndex -= 1;
+  target.siblings.splice(targetIndex, 0, node);
+  persistNotebook();
+  renderTree();
+}
+
+function moveNodeToFolder(sourceId, folderId) {
+  if (sourceId === folderId) return;
+  const node = findNode(sourceId);
+  const folder = findNode(folderId);
+  if (!node || folder?.type !== "folder") return;
+  if (containsNode(node, folderId)) return;
+  const folderDepth = getNodeDepth(folderId);
+  if (node.type === "folder" && folderDepth >= MAX_FOLDER_DEPTH) {
+    toast(`Folders can only be nested ${MAX_FOLDER_DEPTH} levels deep.`);
+    return;
+  }
+  const source = findParent(sourceId);
+  source.siblings.splice(source.index, 1);
+  folder.children ||= [];
+  folder.children.push(node);
+  folder.expanded = true;
+  notebook.updatedAt = new Date().toISOString();
+  persistNotebook();
+  renderTree();
+}
+
+function showMoveModal(id) {
+  const node = findNode(id);
+  if (!node) return;
+  const options = [{ value: "", label: "Top level" }];
+  function addFolders(nodes, depth) {
+    for (const item of nodes) {
+      if (item.type !== "folder" || item.id === id || containsNode(item, id)) continue;
+      if (depth >= MAX_FOLDER_DEPTH) continue;
+      options.push({ value: item.id, label: `${"— ".repeat(depth)}${item.name}` });
+      addFolders(item.children || [], depth + 1);
+    }
+  }
+  addFolders(notebook.root, 1);
+  openModal("Move", [{ name: "destination", label: "Destination", tag: "select", value: "", options }], "Move", values => {
+    const source = findParent(id);
+    if (!source) return;
+    if (node.type === "folder" && values.destination) {
+      const destination = findNode(values.destination);
+      if (!destination || containsNode(node, destination.id) || getNodeDepth(destination.id) >= MAX_FOLDER_DEPTH) {
+        toast(`Folders can only be nested ${MAX_FOLDER_DEPTH} levels deep.`);
+        return;
+      }
+    }
+    const [moved] = source.siblings.splice(source.index, 1);
+    if (!values.destination) {
+      notebook.root.push(moved);
+    } else {
+      const destination = findNode(values.destination);
+      destination.children ||= [];
+      destination.children.push(moved);
+      destination.expanded = true;
+    }
+    persistNotebook();
+    renderTree();
+  });
+}
+
+function openPage(id) {
+  if (selectedId === id) return;
+  if (dirty && !window.confirm("Discard unsaved changes and switch pages?")) return;
+  selectedId = id;
+  dirty = false;
+  undoStack = [];
+  redoStack = [];
+  persistLastLocation();
+  renderTree();
+  syncEditorToSelected();
+}
+
+function persistLastLocation() {
+  if (!notebook) return;
+  dbPut("meta", { key: LAST_NOTEBOOK_KEY, value: notebook.id });
+  dbPut("meta", { key: `lastLocation:${notebook.id}`, value: selectedId });
+}
+
+async function persistNotebook(showSavedToast = false) {
+  if (!notebook) return;
+  notebook.updatedAt = new Date().toISOString();
+  await dbPut("notebooks", notebook);
+  notebooks = await dbGetAll("notebooks");
+  if (showSavedToast) toast("Notebook saved");
+}
+
+function saveCurrent() {
+  if (!notebook || !selectedId) return;
+  const node = findNode(selectedId);
+  if (!node || node.type !== "page") return;
+  node.content = els.editor.value;
+  dirty = false;
+  els.saveButton.disabled = true;
+  persistNotebook(true);
+  renderPreview();
+}
+
+function updateHistoryButtons() {
+  els.undoButton.disabled = undoStack.length === 0;
+  els.redoButton.disabled = redoStack.length === 0;
+}
+
+function pushUndo(value) {
+  undoStack.push(value);
+  if (undoStack.length > 200) undoStack.shift();
+  redoStack = [];
+  updateHistoryButtons();
+}
+
+function undo() {
+  if (!undoStack.length) return;
+  const current = els.editor.value;
+  const previous = undoStack.pop();
+  redoStack.push(current);
+  els.editor.value = previous;
+  previousEditorValue = previous;
+  dirty = true;
+  els.saveButton.disabled = false;
+  renderPreview();
+  updateHistoryButtons();
+}
+
+function redo() {
+  if (!redoStack.length) return;
+  const current = els.editor.value;
+  const next = redoStack.pop();
+  undoStack.push(current);
+  els.editor.value = next;
+  previousEditorValue = next;
+  dirty = true;
+  els.saveButton.disabled = false;
+  renderPreview();
+  updateHistoryButtons();
+}
+
+function escapeHtml(value) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function renderInline(value) {
+  let text = escapeHtml(value);
+  text = text.replace(/`([^`]+)`/g, "<code>$1</code>");
+  text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+  text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+  text = text.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
+  text = text.replace(/(^|[^_])_([^_]+)_/g, "$1<em>$2</em>");
+  return text;
+}
+
+function renderPreview() {
+  const source = els.editor.value;
+  const lines = source.replace(/\r\n/g, "\n").split("\n");
+  let html = "";
+  let inCode = false;
+  let code = [];
+  let inList = false;
+
+  function closeList() {
+    if (inList) {
+      html += "</ul>";
+      inList = false;
+    }
+  }
+
+  for (const line of lines) {
+    if (line.startsWith("```")) {
+      closeList();
+      if (inCode) {
+        html += `<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`;
+        code = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      code.push(line);
+      continue;
+    }
+    if (!line.trim()) {
+      closeList();
+      continue;
+    }
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      closeList();
+      const level = heading[1].length;
+      html += `<h${level}>${renderInline(heading[2])}</h${level}>`;
+      continue;
+    }
+    if (/^---+$/.test(line.trim())) {
+      closeList();
+      html += "<hr>";
+      continue;
+    }
+    if (line.startsWith("> ")) {
+      closeList();
+      html += `<blockquote>${renderInline(line.slice(2))}</blockquote>`;
+      continue;
+    }
+    const listItem = line.match(/^[-*]\s+(.+)$/);
+    if (listItem) {
+      if (!inList) {
+        html += "<ul>";
+        inList = true;
+      }
+      html += `<li>${renderInline(listItem[1])}</li>`;
+      continue;
+    }
+    closeList();
+    html += `<p>${renderInline(line)}</p>`;
+  }
+  if (inCode) html += `<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`;
+  closeList();
+  els.preview.innerHTML = html;
+}
+
+function setZoom(next) {
+  zoom = Math.max(60, Math.min(200, next));
+  document.documentElement.style.setProperty("--editor-size", `${16 * zoom / 100}px`);
+  els.zoomLabel.textContent = `${zoom}%`;
+}
+
+function toggleTheme() {
+  const current = document.documentElement.dataset.theme;
+  document.documentElement.dataset.theme = current === "dark" ? "light" : "dark";
+}
+
+function openNotebookMenu(event) {
+  const menuItems = [["New Notebook", () => createNotebookModal()],
+    ["Open Notebook", () => showNotebookPicker()],
+    ["Import Notebook", () => importNotebook()],
+    ["Export Notebook", () => exportNotebook()],
+    ["Storage & Backup", () => toast("Notebook data stays in this browser. Export notebooks regularly because browser storage may be cleared or lost.")],
+    ["Delete Notebook", () => deleteNotebook(), "danger"]];
+  openContextMenu(event.currentTarget.getBoundingClientRect().left, event.currentTarget.getBoundingClientRect().bottom + 4, null);
+  els.contextMenu.replaceChildren();
+  for (const [label, handler, className] of menuItems) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    if (className) button.className = className;
+    button.addEventListener("click", () => {
+      closeContextMenu();
+      handler();
+    });
+    els.contextMenu.append(button);
+  }
+  els.contextMenu.hidden = false;
+}
+
+function createNotebookModal() {
+  openModal("New Notebook", [{ name: "name", label: "Name", placeholder: "Notebook name" }], "Create", async values => {
+    const name = values.name.trim();
+    if (!name) return;
+    const next = createNotebook(name);
+    await dbPut("notebooks", next);
+    await openNotebook(next.id);
+  });
+}
+
+async function openNotebook(id) {
+  if (dirty && !window.confirm("Discard unsaved changes and switch notebooks?")) return false;
+  const next = notebooks.find(item => item.id === id);
+  if (!next) return false;
+  notebook = clone(next);
+  selectedId = await dbGet("meta", `lastLocation:${id}`).then(result => result?.value || null);
+  if (!findNode(selectedId)) selectedId = null;
+  if (!selectedId) selectedId = notebook.root.find(node => node.type === "page")?.id || null;
+  dirty = false;
+  undoStack = [];
+  redoStack = [];
+  els.notebookName.textContent = notebook.name;
+  await dbPut("meta", { key: LAST_NOTEBOOK_KEY, value: id });
+  renderTree();
+  syncEditorToSelected();
+  return true;
+}
+
+async function showNotebookPicker() {
+  if (!notebooks.length) {
+    toast("No notebooks are available.");
+    return;
+  }
+  const options = notebooks.map(item => ({ value: item.id, label: item.name }));
+  openModal("Open Notebook", [{ name: "notebook", label: "Notebook", tag: "select", value: notebook?.id || options[0].value, options }], "Open", async values => {
+    await openNotebook(values.notebook);
+  });
+}
+
+async function deleteNotebook() {
+  if (!notebook) return;
+  if (!window.confirm(`Delete "${notebook.name}" from this device?`)) return;
+  if (dirty && !window.confirm("Discard unsaved changes and delete the notebook?")) return;
+  await dbDelete("notebooks", notebook.id);
+  await dbDelete("meta", `lastLocation:${notebook.id}`);
+  notebooks = await dbGetAll("notebooks");
+  dirty = false;
+  if (notebooks.length) await openNotebook(notebooks[0].id);
+  else {
+    const next = createNotebook("Untitled Notebook");
+    await dbPut("notebooks", next);
+    notebooks = [next];
+    await openNotebook(next.id);
+  }
+}
+
+function exportNotebook() {
+  if (!notebook) return;
+  const exportData = {
+    format: "MyNotebook",
+    version: notebook.version || 1,
+    exportedAt: new Date().toISOString(),
+    notebook
+  };
+  const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${notebook.name.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "notebook"}-v${notebook.version || 1}.mynotebook.json`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+  toast("Notebook exported");
+}
+
+function importNotebook() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".json,.mynotebook";
+  input.addEventListener("change", async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (parsed.format !== "MyNotebook" || !parsed.notebook) throw new Error("This is not a MyNotebook file.");
+      const imported = parsed.notebook;
+      if (!imported.id || !imported.name || !Array.isArray(imported.root)) throw new Error("The notebook file is invalid.");
+      imported.version = parsed.version || imported.version || 1;
+      const existing = notebooks.find(item => item.id === imported.id);
+      const sameNameVersion = notebooks.find(item =>
+        item.name === imported.name && (item.version || 1) === imported.version
+      );
+      if ((existing && existing.version === imported.version) || sameNameVersion) {
+        toast(`Notebook version ${imported.version} is already present.`);
+        return;
+      }
+      imported.id = existing ? imported.id : uid("notebook");
+      imported.updatedAt = new Date().toISOString();
+      await dbPut("notebooks", imported);
+      notebooks = await dbGetAll("notebooks");
+      toast("Notebook imported");
+      await openNotebook(imported.id);
+    } catch (error) {
+      toast(error.message || "Could not import notebook.");
+    }
+  });
+  input.click();
+}
+
+els.modal.addEventListener("submit", event => {
+  event.preventDefault();
+  if (!modalSubmitHandler) return;
+  const values = Object.fromEntries(new FormData(els.modal).entries());
+  const handler = modalSubmitHandler;
+  closeModal();
+  Promise.resolve(handler(values)).catch(error => toast(error.message || "Could not complete the action."));
+});
+els.modalCancel.addEventListener("click", closeModal);
+els.modalBackdrop.addEventListener("click", event => {
+  if (event.target === els.modalBackdrop) closeModal();
+});
+
+document.addEventListener("click", event => {
+  if (!els.contextMenu.contains(event.target) && event.target !== els.notebookMenuButton && event.target !== els.sidebarMenuButton) closeContextMenu();
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    closeContextMenu();
+    closeModal();
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    saveCurrent();
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
+    event.preventDefault();
+    undo();
+  }
+  if ((event.ctrlKey || event.metaKey) && (event.key.toLowerCase() === "y" || (event.key.toLowerCase() === "z" && event.shiftKey))) {
+    event.preventDefault();
+    redo();
+  }
+});
+
+els.tree.addEventListener("contextmenu", event => {
+  if (event.target === els.tree) {
+    event.preventDefault();
+    openContextMenu(event.clientX, event.clientY, null);
+  }
+});
+els.sidebarMenuButton.addEventListener("click", event => openContextMenu(event.currentTarget.getBoundingClientRect().right - 190, event.currentTarget.getBoundingClientRect().bottom + 4, null));
+els.notebookMenuButton.addEventListener("click", openNotebookMenu);
+els.saveButton.addEventListener("click", saveCurrent);
+els.undoButton.addEventListener("click", undo);
+els.redoButton.addEventListener("click", redo);
+els.zoomOutButton.addEventListener("click", () => setZoom(zoom - 10));
+els.zoomInButton.addEventListener("click", () => setZoom(zoom + 10));
+els.themeButton.addEventListener("click", toggleTheme);
+
+let previousEditorValue = "";
+els.editor.addEventListener("input", () => {
+  if (els.editor.disabled) return;
+  const value = els.editor.value;
+  if (value === previousEditorValue) return;
+  pushUndo(previousEditorValue);
+  dirty = true;
+  els.saveButton.disabled = false;
+  previousEditorValue = value;
+  renderPreview();
+  updateHistoryButtons();
+});
+
+els.editor.addEventListener("focus", () => {
+  previousEditorValue = els.editor.value;
+});
+
+let resizing = false;
+els.sidebarResizer.addEventListener("pointerdown", event => {
+  resizing = true;
+  els.sidebarResizer.setPointerCapture(event.pointerId);
+});
+els.sidebarResizer.addEventListener("pointermove", event => {
+  if (!resizing) return;
+  const width = Math.max(180, Math.min(520, event.clientX));
+  document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
+  localStorage.setItem("sidebarWidth", String(width));
+});
+els.sidebarResizer.addEventListener("pointerup", () => { resizing = false; });
+
+window.addEventListener("beforeunload", event => {
+  if (!dirty) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+
+async function initialize() {
+  setTheme();
+  db = await openDatabase();
+  notebooks = await dbGetAll("notebooks");
+  if (!notebooks.length) {
+    const initial = createNotebook("My Notebook");
+    await dbPut("notebooks", initial);
+    notebooks = [initial];
+  }
+  const last = await dbGet("meta", LAST_NOTEBOOK_KEY);
+  await openNotebook(last?.value && notebooks.some(item => item.id === last.value) ? last.value : notebooks[0].id);
+
+  const savedWidth = Number(localStorage.getItem("sidebarWidth"));
+  if (savedWidth >= 180) document.documentElement.style.setProperty("--sidebar-width", `${Math.min(savedWidth, 520)}px`);
+
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
+  }
+}
+
+initialize().catch(error => {
+  toast(error.message || "Could not initialize MyNotebook.");
+});

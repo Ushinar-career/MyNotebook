@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#17181c" />
+    <title>MyNotebook</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" id="sidebar">
+        <header class="sidebar-header">
+          <button class="brand-button" id="notebookMenuButton" type="button" title="Notebook menu">
+            <span id="notebookName">MyNotebook</span>
+            <span aria-hidden="true">▾</span>
+          </button>
+          <button class="icon-button" id="sidebarMenuButton" type="button" title="Page and folder menu" aria-label="Page and folder menu">•••</button>
+        </header>
+
+        <div class="tree" id="tree" role="tree" aria-label="Notebook pages"></div>
+      </aside>
+      <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-label="Resize sidebar"></div>
+
+      <main class="editor-pane">
+        <header class="editor-toolbar">
+          <div class="breadcrumb" id="breadcrumb">No page selected</div>
+          <div class="toolbar-actions">
+            <button class="icon-button" id="undoButton" type="button" title="Undo" aria-label="Undo" disabled>↶</button>
+            <button class="icon-button" id="redoButton" type="button" title="Redo" aria-label="Redo" disabled>↷</button>
+            <button class="icon-button" id="zoomOutButton" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+            <span class="zoom-label" id="zoomLabel">100%</span>
+            <button class="icon-button" id="zoomInButton" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+            <button class="icon-button" id="themeButton" type="button" title="Toggle theme" aria-label="Toggle theme">◐</button>
+            <button class="primary-button" id="saveButton" type="button" disabled>Save</button>
+          </div>
+        </header>
+
+        <div class="editor-workspace" id="editorWorkspace">
+          <textarea id="editor" class="editor" aria-label="Markdown editor" spellcheck="true" placeholder="Select a page or create one to start writing."></textarea>
+          <article id="preview" class="preview" aria-label="Markdown preview"></article>
+        </div>
+      </main>
+    </div>
+
+    <div class="context-menu" id="contextMenu" role="menu" hidden></div>
+    <div class="modal-backdrop" id="modalBackdrop" hidden>
+      <form class="modal" id="modal" method="dialog">
+        <h2 id="modalTitle"></h2>
+        <div id="modalFields"></div>
+        <div class="modal-actions">
+          <button class="secondary-button" id="modalCancel" type="button">Cancel</button>
+          <button class="primary-button" id="modalSubmit" type="submit">Save</button>
+        </div>
+      </form>
+    </div>
+    <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
