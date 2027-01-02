@@ -17,7 +17,7 @@ MyNotebook is a private, offline freeform notebook for organizing movable text b
 - Notebook export opens the browser's save-location picker when supported; other browsers download the file directly
 - Installable PWA with offline caching
 
-The notebook and page/folder menus open on hover; clicking a menu button keeps its menu open. The Save dropdown opens and closes only when clicked.
+The notebook menu opens on hover; clicking its button keeps it open. Use the sidebar action bar to create pages and folders or expand/collapse all folders. Folder expansion changes are saved immediately and included in notebook exports. Right-click a page or folder for its organization options, or right-click empty tree space for page, folder, and expand/collapse actions. The Save dropdown opens and closes only when clicked.
 
 ## Run locally
 

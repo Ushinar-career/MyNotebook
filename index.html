@@ -13,11 +13,26 @@
     <div class="app-shell">
       <aside class="sidebar" id="sidebar">
         <header class="sidebar-header">
-          <button class="brand-button" id="notebookMenuButton" type="button" title="Notebook menu">
-            <span id="notebookName">MyNotebook</span>
-            <span aria-hidden="true">▾</span>
-          </button>
-          <button class="icon-button" id="sidebarMenuButton" type="button" title="Page and folder menu" aria-label="Page and folder menu">•••</button>
+          <div class="notebook-header">
+            <button class="brand-button" id="notebookMenuButton" type="button" title="Notebook menu">
+              <span id="notebookName">MyNotebook</span>
+              <span aria-hidden="true">▾</span>
+            </button>
+          </div>
+          <div class="sidebar-actions" role="toolbar" aria-label="Notebook pages and folders">
+            <button class="icon-button sidebar-action-button" id="newPageButton" type="button" title="New page" aria-label="New page">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9z"/><path d="M13 3v7h7M12 13v6m-3-3h6"/></svg>
+            </button>
+            <button class="icon-button sidebar-action-button" id="newFolderButton" type="button" title="New folder" aria-label="New folder">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6m-3-3h6"/></svg>
+            </button>
+            <button class="icon-button sidebar-action-button" id="collapseAllButton" type="button" title="Collapse all folders" aria-label="Collapse all folders">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 14 5-5 5 5M7 21l5-5 5 5"/></svg>
+            </button>
+            <button class="icon-button sidebar-action-button" id="expandAllButton" type="button" title="Expand all folders" aria-label="Expand all folders">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5M7 3l5 5 5-5"/></svg>
+            </button>
+          </div>
         </header>
 
         <div class="tree" id="tree" role="tree" aria-label="Notebook pages"></div>

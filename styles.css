@@ -77,12 +77,42 @@ button { color: inherit; }
 }
 
 .sidebar-header {
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--border);
+}
+
+.notebook-header {
   height: 52px;
   display: flex;
   align-items: center;
-  gap: 8px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-actions {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar-action-button {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 4px;
+  display: inline-grid;
+  place-items: center;
+}
+
+.sidebar-action-button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
 }
 
 .brand-button {

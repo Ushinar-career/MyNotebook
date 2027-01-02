@@ -13,7 +13,10 @@ const els = {
   sidebarResizer: document.querySelector("#sidebarResizer"),
   notebookMenuButton: document.querySelector("#notebookMenuButton"),
   notebookName: document.querySelector("#notebookName"),
-  sidebarMenuButton: document.querySelector("#sidebarMenuButton"),
+  newPageButton: document.querySelector("#newPageButton"),
+  newFolderButton: document.querySelector("#newFolderButton"),
+  collapseAllButton: document.querySelector("#collapseAllButton"),
+  expandAllButton: document.querySelector("#expandAllButton"),
   tree: document.querySelector("#tree"),
   breadcrumb: document.querySelector("#breadcrumb"),
   canvasViewport: document.querySelector("#canvasViewport"),
@@ -741,8 +744,7 @@ function renderTree() {
         collapse.addEventListener("click", event => {
           event.stopPropagation();
           if (!hasChildren) return;
-          node.expanded = !node.expanded;
-          renderTree();
+          setFolderExpanded(node, !node.expanded);
         });
       } else {
         collapse.className = "collapse";
@@ -760,8 +762,7 @@ function renderTree() {
       row.addEventListener("click", () => {
         if (node.type === "folder") {
           if (node.children?.length) {
-            node.expanded = !node.expanded;
-            renderTree();
+            setFolderExpanded(node, !node.expanded);
           }
           return;
         }
@@ -796,6 +797,32 @@ function renderTree() {
   appendNodes(notebook.root, 0);
 }
 
+function setFolderExpanded(folder, expanded) {
+  if (folder.expanded === expanded) return;
+  folder.expanded = expanded;
+  renderTree();
+  persistNotebook().catch(error => toast(error.message || "Could not save notebook."));
+}
+
+function setAllFoldersExpanded(expanded) {
+  if (!notebook) return;
+  let changed = false;
+  function visit(nodes) {
+    for (const node of nodes) {
+      if (node.type !== "folder") continue;
+      if (node.expanded !== expanded) {
+        node.expanded = expanded;
+        changed = true;
+      }
+      visit(node.children || []);
+    }
+  }
+  visit(notebook.root);
+  if (!changed) return;
+  renderTree();
+  persistNotebook().catch(error => toast(error.message || "Could not save notebook."));
+}
+
 function openContextMenu(x, y, node = null) {
   closeContextMenu();
   els.contextMenu.replaceChildren();
@@ -817,7 +844,9 @@ function openContextMenu(x, y, node = null) {
   } else {
     actions.push(
       ["New Page", () => createNode("page", null)],
-      ["New Folder", () => createNode("folder", null)]
+      ["New Folder", () => createNode("folder", null)],
+      ["Expand All", () => setAllFoldersExpanded(true)],
+      ["Collapse All", () => setAllFoldersExpanded(false)]
     );
   }
 
@@ -840,14 +869,6 @@ function openContextMenu(x, y, node = null) {
   const rect = els.contextMenu.getBoundingRect?.();
   els.contextMenu.style.left = `${Math.min(x, window.innerWidth - 210)}px`;
   els.contextMenu.style.top = `${Math.min(y, window.innerHeight - (els.contextMenu.offsetHeight || 300))}px`;
-}
-
-function openSidebarMenu(pinned = false) {
-  if (!pinned && notebookMenuPinned) return;
-  const rect = els.sidebarMenuButton.getBoundingClientRect();
-  openContextMenu(rect.right - 190, rect.bottom + 4, null);
-  notebookMenuActive = true;
-  notebookMenuPinned = pinned;
 }
 
 function closeContextMenu() {
@@ -1422,7 +1443,7 @@ els.modalBackdrop.addEventListener("click", event => {
 });
 
 document.addEventListener("click", event => {
-  if (!els.contextMenu.contains(event.target) && !els.notebookMenuButton.contains(event.target) && !els.sidebarMenuButton.contains(event.target)) closeContextMenu();
+  if (!els.contextMenu.contains(event.target) && !els.notebookMenuButton.contains(event.target)) closeContextMenu();
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
@@ -1457,12 +1478,13 @@ els.tree.addEventListener("contextmenu", event => {
     openContextMenu(event.clientX, event.clientY, null);
   }
 });
-els.sidebarMenuButton.addEventListener("mouseenter", () => openSidebarMenu());
-els.sidebarMenuButton.addEventListener("mouseleave", scheduleNotebookMenuClose);
-els.sidebarMenuButton.addEventListener("click", () => openSidebarMenu(true));
 els.notebookMenuButton.addEventListener("mouseenter", () => openNotebookMenu());
 els.notebookMenuButton.addEventListener("mouseleave", scheduleNotebookMenuClose);
 els.notebookMenuButton.addEventListener("click", () => openNotebookMenu(true));
+els.newPageButton.addEventListener("click", () => createNode("page", null));
+els.newFolderButton.addEventListener("click", () => createNode("folder", null));
+els.collapseAllButton.addEventListener("click", () => setAllFoldersExpanded(false));
+els.expandAllButton.addEventListener("click", () => setAllFoldersExpanded(true));
 els.contextMenu.addEventListener("mouseenter", () => {
   if (notebookMenuActive) clearTimeout(notebookMenuCloseTimer);
 });
