@@ -202,6 +202,17 @@ function getNodeDepth(id) {
   return visit(notebook.root, 0);
 }
 
+function normalizeNodeName(name) {
+  return String(name).trim().toLocaleLowerCase();
+}
+
+function hasSiblingName(nodes, name, excludeId = null) {
+  const normalizedName = normalizeNodeName(name);
+  return nodes.some(node =>
+    node.id !== excludeId && normalizeNodeName(node.name) === normalizedName
+  );
+}
+
 function getPath(id) {
   const parts = [];
   function visit(nodes) {
@@ -889,11 +900,23 @@ function finishTreeEdit(edit, input, shouldCommit, deferRender = false) {
       refreshTreeAfterEdit(editingNotebook, deferRender);
       return;
     }
+    const location = findParent(edit.nodeId);
+    if (location && hasSiblingName(location.siblings, name, edit.nodeId)) {
+      toast(`A page or folder named "${name}" already exists in this location.`);
+      refreshTreeAfterEdit(editingNotebook, deferRender);
+      return;
+    }
     node.name = name;
   } else {
     const parent = edit.parentId ? findNode(edit.parentId) : null;
     if (edit.parentId && parent?.type !== "folder") {
       toast("Could not find the destination folder.");
+      refreshTreeAfterEdit(editingNotebook, deferRender);
+      return;
+    }
+    const siblings = parent?.children || editingNotebook.root;
+    if (hasSiblingName(siblings, name)) {
+      toast(`A page or folder named "${name}" already exists in this location.`);
       refreshTreeAfterEdit(editingNotebook, deferRender);
       return;
     }
@@ -1108,10 +1131,16 @@ function moveNodeBefore(sourceId, targetId) {
   if (!source || !target) return;
   const node = source.siblings[source.index];
   if (containsNode(node, targetId)) return;
+  if (source.siblings !== target.siblings &&
+      hasSiblingName(target.siblings, node.name, sourceId)) {
+    toast(`A page or folder named "${node.name}" already exists in this location.`);
+    return;
+  }
   source.siblings.splice(source.index, 1);
   let targetIndex = target.siblings.findIndex(item => item.id === targetId);
   if (source.siblings === target.siblings && source.index < targetIndex) targetIndex -= 1;
   target.siblings.splice(targetIndex, 0, node);
+  notebook.updatedAt = new Date().toISOString();
   persistNotebook();
   renderTree();
 }
@@ -1122,6 +1151,10 @@ function moveNodeToFolder(sourceId, folderId) {
   const folder = findNode(folderId);
   if (!node || folder?.type !== "folder") return;
   if (containsNode(node, folderId)) return;
+  if (hasSiblingName(folder.children || [], node.name, sourceId)) {
+    toast(`A page or folder named "${node.name}" already exists in this folder.`);
+    return;
+  }
   const folderDepth = getNodeDepth(folderId);
   if (node.type === "folder" && folderDepth >= MAX_FOLDER_DEPTH) {
     toast(`Folders can only be nested ${MAX_FOLDER_DEPTH} levels deep.`);
@@ -1153,6 +1186,13 @@ function showMoveModal(id) {
   openModal("Move", [{ name: "destination", label: "Destination", tag: "select", value: "", options }], "Move", values => {
     const source = findParent(id);
     if (!source) return;
+    const destinationSiblings = values.destination
+      ? findNode(values.destination)?.children || []
+      : notebook.root;
+    if (hasSiblingName(destinationSiblings, node.name, id)) {
+      toast(`A page or folder named "${node.name}" already exists in this location.`);
+      return;
+    }
     if (node.type === "folder" && values.destination) {
       const destination = findNode(values.destination);
       if (!destination || containsNode(node, destination.id) || getNodeDepth(destination.id) >= MAX_FOLDER_DEPTH) {
