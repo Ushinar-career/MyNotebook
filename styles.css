@@ -208,7 +208,21 @@ button { color: inherit; }
 
 .tree-row.selected { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .tree-row.drag-over { outline: 1px solid var(--accent); }
+.tree-row.editing { background: var(--panel-strong); cursor: text; }
 .tree-label { overflow: hidden; text-overflow: ellipsis; }
+.tree-edit-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  outline: 0;
+  background: var(--bg);
+  color: var(--text);
+  padding: 0 5px;
+  user-select: text;
+}
+.tree-edit-input::placeholder { color: var(--muted); opacity: 0.8; }
 .collapse {
   width: 18px;
   height: 18px;

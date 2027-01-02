@@ -55,6 +55,7 @@ let undoStack = [];
 let redoStack = [];
 let zoom = 100;
 let modalSubmitHandler = null;
+let treeEdit = null;
 let notebookMenuPinned = false;
 let notebookMenuActive = false;
 let notebookMenuCloseTimer = null;
@@ -718,7 +719,7 @@ function deleteSelectedBlock() {
 function renderTree() {
   els.tree.replaceChildren();
   if (!notebook) return;
-  if (!notebook.root.length) {
+  if (!notebook.root.length && treeEdit?.kind !== "create") {
     const emptyState = document.createElement("p");
     emptyState.className = "tree-empty-state";
     emptyState.textContent = "Add a folder or page to get started.";
@@ -754,47 +755,177 @@ function renderTree() {
       icon.className = node.type === "folder" ? "folder-icon" : "page-icon";
       icon.textContent = node.type === "folder" ? "▱" : "◧";
 
-      const label = document.createElement("span");
-      label.className = "tree-label";
-      label.textContent = node.name;
+      const isEditing = treeEdit?.kind === "rename" && treeEdit.nodeId === node.id;
+      const label = isEditing ? createTreeNameInput(treeEdit) : document.createElement("span");
+      if (!isEditing) {
+        label.className = "tree-label";
+        label.textContent = node.name;
+      } else {
+        row.classList.add("editing");
+      }
 
       row.append(collapse, icon, label);
-      row.addEventListener("click", () => {
-        if (node.type === "folder") {
-          if (node.children?.length) {
-            setFolderExpanded(node, !node.expanded);
+      if (!isEditing) {
+        row.addEventListener("click", () => {
+          if (node.type === "folder") {
+            if (node.children?.length) {
+              setFolderExpanded(node, !node.expanded);
+            }
+            return;
           }
-          return;
-        }
-        openPage(node.id);
-      });
-      row.addEventListener("contextmenu", event => {
-        event.preventDefault();
-        openContextMenu(event.clientX, event.clientY, node);
-      });
-      row.addEventListener("dragstart", event => {
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", node.id);
-      });
-      row.addEventListener("dragover", event => {
-        event.preventDefault();
-        row.classList.add("drag-over");
-      });
-      row.addEventListener("dragleave", () => row.classList.remove("drag-over"));
-      row.addEventListener("drop", event => {
-        event.preventDefault();
-        row.classList.remove("drag-over");
-        const sourceId = event.dataTransfer.getData("text/plain");
-        if (node.type === "folder") moveNodeToFolder(sourceId, node.id);
-        else moveNodeBefore(sourceId, node.id);
-      });
+          openPage(node.id);
+        });
+        row.addEventListener("contextmenu", event => {
+          event.preventDefault();
+          openContextMenu(event.clientX, event.clientY, node);
+        });
+        row.addEventListener("dragstart", event => {
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", node.id);
+        });
+        row.addEventListener("dragover", event => {
+          event.preventDefault();
+          row.classList.add("drag-over");
+        });
+        row.addEventListener("dragleave", () => row.classList.remove("drag-over"));
+        row.addEventListener("drop", event => {
+          event.preventDefault();
+          row.classList.remove("drag-over");
+          const sourceId = event.dataTransfer.getData("text/plain");
+          if (node.type === "folder") moveNodeToFolder(sourceId, node.id);
+          else moveNodeBefore(sourceId, node.id);
+        });
+      } else {
+        row.draggable = false;
+      }
       els.tree.append(row);
 
-      if (node.type === "folder" && node.expanded) appendNodes(node.children, depth + 1);
+      if (node.type === "folder" && node.expanded) {
+        appendNodes(node.children, depth + 1);
+        if (treeEdit?.kind === "create" && treeEdit.parentId === node.id) {
+          els.tree.append(createTreeDraftRow(treeEdit, depth + 1));
+        }
+      }
     }
   }
 
   appendNodes(notebook.root, 0);
+  if (treeEdit?.kind === "create" && !treeEdit.parentId) {
+    els.tree.append(createTreeDraftRow(treeEdit, 0));
+  }
+}
+
+function createTreeNameInput(edit) {
+  const input = document.createElement("input");
+  input.className = "tree-edit-input";
+  input.type = "text";
+  input.autocomplete = "off";
+  input.setAttribute("autocorrect", "off");
+  input.setAttribute("autocapitalize", "off");
+  input.spellcheck = false;
+  input.placeholder = edit.kind === "create" ? `New ${edit.type}` : "";
+  input.value = edit.kind === "rename" ? edit.originalName : "";
+  input.setAttribute("aria-label", edit.kind === "create" ? `New ${edit.type} name` : `Rename ${edit.originalName}`);
+  input.addEventListener("click", event => event.stopPropagation());
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      finishTreeEdit(edit, input, true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      finishTreeEdit(edit, input, false);
+    }
+  });
+  input.addEventListener("blur", () => finishTreeEdit(edit, input, true, true));
+  requestAnimationFrame(() => {
+    if (!input.isConnected || treeEdit !== edit) return;
+    input.focus();
+    if (edit.kind === "rename") input.select();
+  });
+  return input;
+}
+
+function createTreeDraftRow(edit, depth) {
+  const row = document.createElement("div");
+  row.className = "tree-row editing";
+  row.style.paddingLeft = `${8 + depth * 16}px`;
+  row.setAttribute("role", "treeitem");
+  row.setAttribute("aria-level", String(depth + 1));
+  row.draggable = false;
+
+  const collapse = document.createElement("span");
+  collapse.className = "collapse";
+  const icon = document.createElement("span");
+  icon.className = edit.type === "folder" ? "folder-icon" : "page-icon";
+  icon.textContent = edit.type === "folder" ? "▱" : "◧";
+  row.append(collapse, icon, createTreeNameInput(edit));
+  return row;
+}
+
+function beginTreeEdit(edit) {
+  if (treeEdit) return;
+  treeEdit = edit;
+  renderTree();
+}
+
+function finishTreeEdit(edit, input, shouldCommit, deferRender = false) {
+  if (treeEdit !== edit) return;
+  treeEdit = null;
+  if (input) input.readOnly = true;
+  const name = shouldCommit ? input?.value.trim() : "";
+  if (!name) {
+    refreshTreeAfterEdit(notebook, deferRender);
+    return;
+  }
+
+  const editingNotebook = notebook;
+  if (edit.kind === "rename") {
+    const node = findNode(edit.nodeId);
+    if (!node || name === node.name) {
+      refreshTreeAfterEdit(editingNotebook, deferRender);
+      return;
+    }
+    node.name = name;
+  } else {
+    const parent = edit.parentId ? findNode(edit.parentId) : null;
+    if (edit.parentId && parent?.type !== "folder") {
+      toast("Could not find the destination folder.");
+      refreshTreeAfterEdit(editingNotebook, deferRender);
+      return;
+    }
+    const node = edit.type === "page"
+      ? { id: uid("page"), type: "page", name, canvas: { width: 1600, height: 1000, zoom: 1, blocks: [] } }
+      : { id: uid("folder"), type: "folder", name, expanded: true, children: [] };
+    if (parent) {
+      parent.children ||= [];
+      parent.children.push(node);
+      parent.expanded = true;
+    } else {
+      editingNotebook.root.push(node);
+    }
+    if (edit.type === "page") {
+      selectedId = node.id;
+      dirty = false;
+      undoStack = [];
+      redoStack = [];
+    }
+  }
+
+  refreshTreeAfterEdit(editingNotebook, deferRender);
+  persistNotebook(edit.kind === "create" && autosaveEnabled, "Auto-saved")
+    .catch(error => toast(error.message || "Could not save notebook."));
+}
+
+function refreshTreeAfterEdit(editingNotebook, deferRender) {
+  const refresh = () => {
+    if (notebook !== editingNotebook || treeEdit) return;
+    renderTree();
+    syncEditorToSelected();
+  };
+  if (deferRender) setTimeout(refresh, 0);
+  else refresh();
 }
 
 function setFolderExpanded(folder, expanded) {
@@ -919,43 +1050,19 @@ function closeModal() {
 
 function createNode(type, parentId) {
   if (!notebook) return;
-  openModal(`Create ${type}`, [{ name: "name", label: "Name", placeholder: `New ${type}` }], "Create", async values => {
-    const name = values.name.trim();
-    if (!name) return;
-    const node = type === "page"
-      ? { id: uid("page"), type: "page", name, canvas: { width: 1600, height: 1000, zoom: 1, blocks: [] } }
-      : { id: uid("folder"), type: "folder", name, expanded: true, children: [] };
-    if (parentId) {
-      const parent = findNode(parentId);
-      if (parent?.children) parent.children.push(node);
-    } else {
-      notebook.root.push(node);
-    }
-    notebook.updatedAt = new Date().toISOString();
-    if (type === "page") {
-      selectedId = node.id;
-      dirty = false;
-      undoStack = [];
-      redoStack = [];
-    }
-    await persistNotebook(autosaveEnabled, "Auto-saved");
-    renderTree();
-    syncEditorToSelected();
-  });
+  const parent = parentId ? findNode(parentId) : null;
+  if (parentId && parent?.type !== "folder") return;
+  const parentDepth = parentId ? getNodeDepth(parentId) : -1;
+  if (type === "folder" && parentDepth >= MAX_FOLDER_DEPTH) return;
+  if (type === "page" && parentDepth > MAX_FOLDER_DEPTH) return;
+  if (parent) parent.expanded = true;
+  beginTreeEdit({ kind: "create", type, parentId });
 }
 
 function renameNode(id) {
   const node = findNode(id);
   if (!node) return;
-  openModal("Rename", [{ name: "name", label: "Name", value: node.name }], "Rename", values => {
-    const name = values.name.trim();
-    if (!name) return;
-    node.name = name;
-    notebook.updatedAt = new Date().toISOString();
-    persistNotebook();
-    renderTree();
-    syncEditorToSelected();
-  });
+  beginTreeEdit({ kind: "rename", nodeId: id, originalName: node.name });
 }
 
 function deleteNode(id) {
