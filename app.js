@@ -1337,7 +1337,7 @@ async function deleteNotebook() {
   }
 }
 
-function exportNotebook() {
+async function exportNotebook() {
   if (!notebook) return;
   const exportData = {
     format: "MyNotebook",
@@ -1346,10 +1346,29 @@ function exportNotebook() {
     notebook
   };
   const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
+  const fileName = `${notebook.name.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "notebook"}-v${notebook.version || 1}.mynotebook.json`;
+  if (typeof window.showSaveFilePicker === "function") {
+    try {
+      const fileHandle = await window.showSaveFilePicker({
+        suggestedName: fileName,
+        types: [{
+          description: "MyNotebook file",
+          accept: { "application/json": [".mynotebook.json", ".json"] }
+        }]
+      });
+      const writable = await fileHandle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      toast("Notebook exported");
+    } catch (error) {
+      if (error.name !== "AbortError") toast(error.message || "Could not export notebook.");
+    }
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `${notebook.name.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "notebook"}-v${notebook.version || 1}.mynotebook.json`;
+  anchor.download = fileName;
   anchor.click();
   URL.revokeObjectURL(url);
   toast("Notebook exported");

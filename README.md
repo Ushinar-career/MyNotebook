@@ -14,6 +14,7 @@ MyNotebook is a private, offline freeform notebook for organizing movable text b
 - Spell/grammar checking and text-entry suggestions disabled
 - Drag-and-drop and context-menu organization
 - IndexedDB storage and JSON notebook import/export
+- Notebook export opens the browser's save-location picker when supported; other browsers download the file directly
 - Installable PWA with offline caching
 
 The notebook and page/folder menus open on hover; clicking a menu button keeps its menu open. The Save dropdown opens and closes only when clicked.
@@ -30,4 +31,4 @@ Open `http://localhost:4173`.
 
 ## Storage
 
-Notes are stored in browser IndexedDB. Export notebooks from the notebook menu for backup; clearing browser data can remove local notes.
+Notes are stored in browser IndexedDB. Export notebooks from the notebook menu for backup; browsers with the File System Access API let you choose a save location and handle existing files through their normal save dialog. Other browsers download the file directly. Clearing browser data can remove local notes.
