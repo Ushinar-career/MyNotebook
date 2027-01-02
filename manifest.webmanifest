@@ -1,6 +1,6 @@
 {
-  "name": "MyNotebook",
-  "short_name": "MyNotebook",
+  "name": "NoteOrious",
+  "short_name": "NoteOrious",
   "description": "A private, offline freeform text canvas notebook.",
   "start_url": "./",
   "scope": "./",

@@ -2,6 +2,8 @@
 
 const DB_NAME = "mynotebook-db";
 const DB_VERSION = 1;
+const EXPORT_FORMAT = "NoteOrious";
+const LEGACY_EXPORT_FORMAT = "MyNotebook";
 const LAST_NOTEBOOK_KEY = "lastNotebookId";
 const AUTOSAVE_KEY = "autosaveEnabled";
 const MAX_FOLDER_DEPTH = 3;
@@ -1468,20 +1470,20 @@ async function deleteNotebook() {
 async function exportNotebook() {
   if (!notebook) return;
   const exportData = {
-    format: "MyNotebook",
+    format: EXPORT_FORMAT,
     version: notebook.version || 1,
     exportedAt: new Date().toISOString(),
     notebook
   };
   const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
-  const fileName = `${notebook.name.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "notebook"}-v${notebook.version || 1}.mynotebook.json`;
+  const fileName = `${notebook.name.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "notebook"}-v${notebook.version || 1}.noteorious.json`;
   if (typeof window.showSaveFilePicker === "function") {
     try {
       const fileHandle = await window.showSaveFilePicker({
         suggestedName: fileName,
         types: [{
-          description: "MyNotebook file",
-          accept: { "application/json": [".mynotebook.json", ".json"] }
+          description: "NoteOrious notebook file",
+          accept: { "application/json": [".noteorious.json", ".json"] }
         }]
       });
       const writable = await fileHandle.createWritable();
@@ -1505,13 +1507,17 @@ async function exportNotebook() {
 function importNotebook() {
   const input = document.createElement("input");
   input.type = "file";
-  input.accept = ".json,.mynotebook";
+  input.accept = ".json,.noteorious,.mynotebook";
   input.addEventListener("change", async () => {
     const file = input.files?.[0];
     if (!file) return;
     try {
       const parsed = JSON.parse(await file.text());
-      if (parsed.format !== "MyNotebook" || !parsed.notebook) throw new Error("This is not a MyNotebook file.");
+      const supportedFormats = [EXPORT_FORMAT, LEGACY_EXPORT_FORMAT];
+      if (!supportedFormats.includes(parsed.format) || !parsed.notebook) {
+        throw new Error("This is not a supported NoteOrious or MyNotebook file.");
+      }
+      const isLegacyImport = parsed.format === LEGACY_EXPORT_FORMAT;
       const imported = parsed.notebook;
       if (!imported.id || !imported.name || !Array.isArray(imported.root)) throw new Error("The notebook file is invalid.");
       imported.version = parsed.version || imported.version || 1;
@@ -1527,7 +1533,9 @@ function importNotebook() {
       imported.updatedAt = new Date().toISOString();
       await dbPut("notebooks", imported);
       notebooks = await dbGetAll("notebooks");
-      toast("Notebook imported");
+      toast(isLegacyImport
+        ? "Legacy MyNotebook file imported. Export it again to convert it to NoteOrious format."
+        : "Notebook imported");
       await openNotebook(imported.id);
     } catch (error) {
       toast(error.message || "Could not import notebook.");
@@ -1676,5 +1684,5 @@ async function initialize() {
 }
 
 initialize().catch(error => {
-  toast(error.message || "Could not initialize MyNotebook.");
+  toast(error.message || "Could not initialize NoteOrious.");
 });

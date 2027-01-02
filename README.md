@@ -1,6 +1,6 @@
-# MyNotebook
+# NoteOrious
 
-MyNotebook is a private, offline freeform notebook for organizing movable text blocks in folders and pages.
+NoteOrious is a private, offline freeform notebook for organizing movable text blocks in folders and pages.
 
 ## Features
 
